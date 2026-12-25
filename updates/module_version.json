@@ -1,0 +1,16 @@
+{
+  "version": 0,
+  "dex_url": "",
+  "dex_sha256": "",
+  "config_version": 1,
+  "config": {
+    "innertube_lang": "id",
+    "innertube_region": "ID",
+    "web_version": "2.20250115.00.00",
+    "client_order": ["ANDROID_VR", "IOS", "ANDROID"],
+    "android_vr_version": "1.61.48",
+    "ios_version": "19.45.4",
+    "android_version": "19.44.38",
+    "fallback_api_url": ""
+  }
+}
