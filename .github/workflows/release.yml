@@ -1,0 +1,178 @@
+name: Release SmartYTPlayer
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'dex-v*'
+  workflow_dispatch:
+    inputs:
+      build_apk:
+        description: 'Build & publish APK release'
+        type: boolean
+        default: true
+      build_dex:
+        description: 'Build & publish Dynamic DEX module'
+        type: boolean
+        default: false
+      dex_version:
+        description: 'Versi modul DEX (contoh: 1)'
+        type: string
+        default: '1'
+      tag_name:
+        description: 'Override tag rilis (kosongkan untuk otomatis)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine build target
+        id: meta
+        run: |
+          REF_NAME="${{ github.ref_name }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            BUILD_APK="${{ inputs.build_apk }}"
+            BUILD_DEX="${{ inputs.build_dex }}"
+            DEX_VER="${{ inputs.dex_version }}"
+            TAG="${{ inputs.tag_name }}"
+            if [ -z "$TAG" ]; then
+              if [ "$BUILD_APK" = "true" ]; then
+                TAG="v1.0.0-manual-${{ github.run_number }}"
+              else
+                TAG="dex-v${DEX_VER}"
+              fi
+            fi
+          elif [[ "$REF_NAME" == dex-v* ]]; then
+            BUILD_APK="false"
+            BUILD_DEX="true"
+            DEX_VER="${REF_NAME#dex-v}"
+            TAG="$REF_NAME"
+          else
+            BUILD_APK="true"
+            BUILD_DEX="false"
+            DEX_VER="0"
+            TAG="$REF_NAME"
+          fi
+          echo "build_apk=$BUILD_APK" >> "$GITHUB_OUTPUT"
+          echo "build_dex=$BUILD_DEX" >> "$GITHUB_OUTPUT"
+          echo "dex_version=$DEX_VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Target => APK:$BUILD_APK | DEX:$BUILD_DEX (v$DEX_VER) | Tag:$TAG"
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Decode release keystore (if configured)
+        if: steps.meta.outputs.build_apk == 'true'
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "${{ runner.temp }}/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_file=${{ runner.temp }}/release.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secret keystore belum lengkap; build menghasilkan APK unsigned."
+          fi
+
+      - name: Build APK Release
+        if: steps.meta.outputs.build_apk == 'true'
+        env:
+          KEYSTORE_FILE: ${{ steps.signing.outputs.keystore_file }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          mkdir -p dist
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist/SmartYTPlayer-${TAG}.apk"
+          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/SmartYTPlayer-${TAG}-unsigned.apk"
+          else
+            echo "APK release tidak ditemukan!"
+            ls -la app/build/outputs/apk/release/
+            exit 1
+          fi
+
+      - name: Build Dynamic DEX module
+        if: steps.meta.outputs.build_dex == 'true'
+        env:
+          DEX_VER: ${{ steps.meta.outputs.dex_version }}
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          D8="$SDK_DIR/build-tools/34.0.0/d8"
+          ANDROID_JAR="$SDK_DIR/platforms/android-34/android.jar"
+          if [ ! -f "$D8" ] || [ ! -f "$ANDROID_JAR" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34"
+          fi
+          rm -rf updates/dex_classes updates/dex_out
+          mkdir -p updates/dex_classes updates/dex_out dist
+          javac --release 8 -cp "$ANDROID_JAR" -d updates/dex_classes updates/DynamicExtractor.java
+          CLASS_FILES=$(find updates/dex_classes -name '*.class')
+          "$D8" --release --min-api 16 --lib "$ANDROID_JAR" --output updates/dex_out $CLASS_FILES
+          cp updates/dex_out/classes.dex "dist/extractor_v${DEX_VER}.dex"
+
+      - name: Generate SHA256SUMS.txt
+        if: steps.meta.outputs.build_apk == 'true' || steps.meta.outputs.build_dex == 'true'
+        run: |
+          rm -f dist/SHA256SUMS.txt
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        if: steps.meta.outputs.build_apk == 'true' || steps.meta.outputs.build_dex == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartYTPlayer-${{ steps.meta.outputs.tag }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.build_apk == 'true' || steps.meta.outputs.build_dex == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          BUILD_APK: ${{ steps.meta.outputs.build_apk }}
+          BUILD_DEX: ${{ steps.meta.outputs.build_dex }}
+          DEX_VER: ${{ steps.meta.outputs.dex_version }}
+        run: |
+          if [ "$BUILD_APK" = "true" ]; then
+            LATEST_FLAG="--latest"
+            NOTES="Rilis otomatis SmartYTPlayer \`$TAG\`."
+          else
+            LATEST_FLAG="--latest=false"
+            DEX_FILE="dist/extractor_v${DEX_VER}.dex"
+            DEX_SHA=$(sha256sum "$DEX_FILE" | awk '{print $1}')
+            NOTES=$(printf "Modul Dynamic DEX **extractor_v%s.dex**\n\n- **SHA-256**: \`%s\`\n- Update \`updates/module_version.json\`:\n  - \`version\`: %s\n  - \`dex_url\`: \`https://github.com/%s/releases/download/%s/extractor_v%s.dex\`\n  - \`dex_sha256\`: \`%s\`" \
+              "$DEX_VER" "$DEX_SHA" "$DEX_VER" "${{ github.repository }}" "$TAG" "$DEX_VER" "$DEX_SHA")
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/* --title "SmartYTPlayer $TAG" --notes "$NOTES" $LATEST_FLAG
+          fi
+
+      - name: Cleanup keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release.jks"

@@ -2,6 +2,20 @@ plugins {
     id 'com.android.application'
 }
 
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+def rawStorePath = System.getenv("KEYSTORE_FILE") ?: keystoreProperties.getProperty("storeFile")
+def resolvedKeystore = null
+if (rawStorePath) {
+    def ksFile = new File(rawStorePath)
+    resolvedKeystore = ksFile.isAbsolute() ? ksFile : rootProject.file(rawStorePath)
+}
+def hasReleaseSigning = resolvedKeystore != null && resolvedKeystore.exists()
+
 android {
     namespace 'com.scanpro.smartyt'
     compileSdk 34
@@ -13,6 +27,19 @@ android {
         versionCode 1
         versionName "1.0.0"
         multiDexEnabled true
+        resourceConfigurations += ['en', 'in']
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                def storePwd = System.getenv("KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword")
+                storeFile resolvedKeystore
+                storePassword storePwd
+                keyAlias System.getenv("KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias")
+                keyPassword System.getenv("KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: storePwd
+            }
+        }
     }
 
     buildTypes {
@@ -20,12 +47,31 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
         coreLibraryDesugaringEnabled true
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE',
+                'META-INF/LICENSE.txt',
+                'META-INF/NOTICE',
+                'META-INF/NOTICE.txt',
+                'META-INF/AL2.0',
+                'META-INF/LGPL2.1',
+                'META-INF/*.kotlin_module'
+            ]
+        }
     }
 }
 

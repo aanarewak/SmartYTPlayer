@@ -14,3 +14,5 @@ captures/
 updates/dex_classes/
 updates/dex_out/
 updates/*.dex
+keystore.properties
+*.p12
