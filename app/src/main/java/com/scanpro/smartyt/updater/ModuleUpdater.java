@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.util.Locale;
+import okhttp3.CacheControl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -35,6 +36,8 @@ public class ModuleUpdater {
     private final Context context;
     private final OkHttpClient client;
     private final SharedPreferences prefs;
+    private volatile DexClassLoader cachedLoader;
+    private volatile String cachedLoaderFile = "";
 
     public ModuleUpdater(Context context) {
         this.context = context.getApplicationContext();
@@ -54,7 +57,7 @@ public class ModuleUpdater {
             String msg = "Modul sudah terbaru";
 
             try {
-                Request req = new Request.Builder().url(versionUrl).build();
+                Request req = new Request.Builder().url(withCacheBuster(versionUrl)).cacheControl(CacheControl.FORCE_NETWORK).header("Cache-Control", "no-cache").build();
                 try (Response res = client.newCall(req).execute()) {
                     if (!res.isSuccessful() || res.body() == null) {
                         notifyResult(listener, false, latestVersion, "Server update tidak merespons");
@@ -144,6 +147,13 @@ public class ModuleUpdater {
                 .putInt(KEY_MODULE_VERSION, version)
                 .putString(KEY_MODULE_FILE, finalFile.getName())
                 .apply();
+        cachedLoader = null;
+        cachedLoaderFile = "";
+    }
+
+    private static String withCacheBuster(String url) {
+        String sep = url.contains("?") ? "&" : "?";
+        return url + sep + "t=" + System.currentTimeMillis();
     }
 
     public DexClassLoader loadModule() {
@@ -161,12 +171,18 @@ public class ModuleUpdater {
                 ? context.getCodeCacheDir()
                 : context.getDir("dex_opt", Context.MODE_PRIVATE);
 
-        return new DexClassLoader(
+        if (cachedLoader != null && activeName.equals(cachedLoaderFile)) {
+            return cachedLoader;
+        }
+        DexClassLoader loader = new DexClassLoader(
                 dexFile.getAbsolutePath(),
                 optDir.getAbsolutePath(),
                 null,
                 context.getClassLoader()
         );
+        cachedLoaderFile = activeName;
+        cachedLoader = loader;
+        return loader;
     }
 
     public JSONObject getModuleConfig() {

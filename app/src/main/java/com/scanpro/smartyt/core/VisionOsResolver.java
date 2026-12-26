@@ -33,6 +33,36 @@ public class VisionOsResolver {
 
     private static volatile String cachedVisitorData = "";
     private static volatile long cachedVisitorDataTs = 0L;
+    private static volatile JSONObject runtimeConfig = new JSONObject();
+
+    public static void applyConfig(JSONObject cfg) {
+        String oldWeb = getWebVersion();
+        runtimeConfig = cfg != null ? cfg : new JSONObject();
+        if (!oldWeb.equals(getWebVersion())) {
+            cachedVisitorData = "";
+            cachedVisitorDataTs = 0L;
+        }
+    }
+
+    public static boolean isEnabled() {
+        return runtimeConfig.optBoolean("visionos_enabled", true);
+    }
+
+    private static String cfgStr(String key, String fallback) {
+        String v = runtimeConfig.optString(key, fallback);
+        return (v == null || v.trim().isEmpty()) ? fallback : v.trim();
+    }
+
+    private static String getClientVer() { return cfgStr("visionos_client_ver", CLIENT_VER); }
+    private static String getClientId() { return cfgStr("visionos_client_id", "101"); }
+    private static String getOsName() { return cfgStr("visionos_os_name", "visionOS"); }
+    private static String getOsVer() { return cfgStr("visionos_os_ver", "2.0"); }
+    private static String getDeviceMake() { return cfgStr("visionos_device_make", "Apple"); }
+    private static String getDeviceModel() { return cfgStr("visionos_device_model", "RealityDevice14,1"); }
+    private static String getEffectiveUserAgent() { return cfgStr("visionos_user_agent", USER_AGENT); }
+    private static String getWebVersion() { return cfgStr("web_version", WEB_VER); }
+    private static String getLang() { return cfgStr("innertube_lang", "id"); }
+    private static String getRegion() { return cfgStr("innertube_region", "ID"); }
 
     private static class CachedFormats {
         final TreeMap<Integer, String> videoUrlsByHeight;
@@ -154,9 +184,9 @@ public class VisionOsResolver {
         try {
             JSONObject client = new JSONObject();
             client.put("clientName", "WEB");
-            client.put("clientVersion", WEB_VER);
-            client.put("hl", "id");
-            client.put("gl", "ID");
+            client.put("clientVersion", getWebVersion());
+            client.put("hl", getLang());
+            client.put("gl", getRegion());
             JSONObject ctx = new JSONObject();
             ctx.put("client", client);
             JSONObject body = new JSONObject();
@@ -183,20 +213,20 @@ public class VisionOsResolver {
 
     public static VisionOsStream resolve(String videoIdOrUrl, int maxShortSide) {
         String vid = extractVideoId(videoIdOrUrl);
-        if (vid.isEmpty()) return null;
+        if (vid.isEmpty() || !isEnabled()) return null;
 
         for (int attempt = 0; attempt < 2; attempt++) {
             String vd = getVisitorData(attempt > 0);
             try {
                 JSONObject client = new JSONObject();
                 client.put("clientName", "VISIONOS");
-                client.put("clientVersion", CLIENT_VER);
-                client.put("hl", "id");
-                client.put("gl", "ID");
-                client.put("deviceMake", "Apple");
-                client.put("deviceModel", "RealityDevice14,1");
-                client.put("osName", "visionOS");
-                client.put("osVersion", "2.0");
+                client.put("clientVersion", getClientVer());
+                client.put("hl", getLang());
+                client.put("gl", getRegion());
+                client.put("deviceMake", getDeviceMake());
+                client.put("deviceModel", getDeviceModel());
+                client.put("osName", getOsName());
+                client.put("osVersion", getOsVer());
                 if (!vd.isEmpty()) client.put("visitorData", vd);
 
                 JSONObject ctx = new JSONObject();
@@ -306,11 +336,11 @@ public class VisionOsResolver {
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(15000);
         conn.setDoOutput(true);
-        conn.setRequestProperty("User-Agent", USER_AGENT);
+        conn.setRequestProperty("User-Agent", getEffectiveUserAgent());
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
         if (videoId != null && !videoId.isEmpty()) {
-            conn.setRequestProperty("X-YouTube-Client-Name", "101");
-            conn.setRequestProperty("X-YouTube-Client-Version", CLIENT_VER);
+            conn.setRequestProperty("X-YouTube-Client-Name", getClientId());
+            conn.setRequestProperty("X-YouTube-Client-Version", getClientVer());
             conn.setRequestProperty("Origin", "https://www.youtube.com");
             conn.setRequestProperty("Referer", "https://www.youtube.com/watch?v=" + videoId);
         }

@@ -35,7 +35,7 @@ public class InnerTubeExtractor {
     private static final String DEFAULT_IOS_VER = "20.10.4";
     private static final String DEFAULT_IOS_OS_VER = "18.3.2.22D82";
     private static final String DEFAULT_ANDROID_VER = "20.10.38";
-    public static final int BUILTIN_CONFIG_VERSION = 2;
+    public static final int BUILTIN_CONFIG_VERSION = 3;
     private static final long VISITOR_TTL_MS = 30L * 60L * 1000L;
 
     private static final Pattern VIDEO_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{11}$");
@@ -207,17 +207,20 @@ public class InnerTubeExtractor {
             return dynamicResult;
         }
 
-        // 1b. Prioritas VISIONOS (bebas 403 > 1MB/3MB + cadangan HLS manifest)
-        VisionOsResolver.VisionOsStream vos = VisionOsResolver.resolve(videoId, maxHeight);
-        if (vos != null && !vos.videoUrl.isEmpty()) {
-            Log.i(TAG, "Stream OK via VISIONOS -> " + videoId + " live=" + vos.isLive);
-            return new ResolvedStream(
-                    vos.videoId, vos.title, vos.author,
-                    vos.videoUrl, vos.audioUrl, vos.hlsManifestUrl,
-                    vos.isLive, isShortHint, "VISIONOS");
-        }
-
         JSONObject cfg = getConfig();
+        VisionOsResolver.applyConfig(cfg);
+
+        /* 1b. Prioritas VISIONOS (bisa diubah/dimatikan lewat module_version.json) */
+        if (VisionOsResolver.isEnabled()) {
+            VisionOsResolver.VisionOsStream vos = VisionOsResolver.resolve(videoId, maxHeight);
+            if (vos != null && !vos.videoUrl.isEmpty()) {
+                Log.i(TAG, "Stream OK via VISIONOS -> " + videoId + " live=" + vos.isLive);
+                return new ResolvedStream(
+                        vos.videoId, vos.title, vos.author,
+                        vos.videoUrl, vos.audioUrl, vos.hlsManifestUrl,
+                        vos.isLive, isShortHint, "VISIONOS");
+            }
+        }
         String lastError = "Stream tidak ditemukan";
 
         // 2. Pastikan visitorData tersedia sebelum memanggil /player

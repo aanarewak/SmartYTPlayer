@@ -84,6 +84,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
 
     private SharedPreferences prefs;
     private ModuleUpdater updater;
+    private com.scanpro.smartyt.updater.AppUpdater appUpdater;
     private InnerTubeExtractor extractor;
     private ExecutorService executor;
     private VideoAdapter adapter;
@@ -183,6 +184,10 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         setContentView(isTvDevice ? R.layout.activity_main_tv : R.layout.activity_main_mobile);
 
         updater = new ModuleUpdater(this);
+        appUpdater = new com.scanpro.smartyt.updater.AppUpdater(this);
+        if (updater.getInstalledConfigVersion() >= InnerTubeExtractor.BUILTIN_CONFIG_VERSION) {
+            com.scanpro.smartyt.core.VisionOsResolver.applyConfig(updater.getModuleConfig());
+        }
         extractor = new InnerTubeExtractor(this);
         executor = Executors.newFixedThreadPool(2);
         snapHelper = new PagerSnapHelper();
@@ -207,8 +212,14 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         }
 
         updater.checkAndUpdateAsync(getUpdateUrl(), (updated, version, message) -> {
-            if (isAlive() && updated) {
-                Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+            if (isAlive()) {
+                if (updater.getInstalledConfigVersion() >= InnerTubeExtractor.BUILTIN_CONFIG_VERSION) {
+                    com.scanpro.smartyt.core.VisionOsResolver.applyConfig(updater.getModuleConfig());
+                }
+                if (updated) {
+                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                }
+                appUpdater.checkForUpdateAsync(MainActivity.this, getUpdateUrl(), true);
             }
         });
     }
@@ -885,12 +896,14 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
     }
 
     private void showSettingsDialog() {
-        String title = "Setelan (DEX v" + updater.getInstalledModuleVersion()
+        String title = "Setelan (v" + appUpdater.getCurrentVersionName()
+                + " | DEX v" + updater.getInstalledModuleVersion()
                 + " | Cfg v" + Math.max(updater.getInstalledConfigVersion(), InnerTubeExtractor.BUILTIN_CONFIG_VERSION) + ")";
         boolean autoplayOn = com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(this);
         int defQ = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(this);
         String[] options = {
-                "Cek Update Modul Sekarang",
+                "Cek Update Aplikasi (APK)",
+                "Cek Update Engine YT (Tanpa Install)",
                 "Ubah URL Manifest Update",
                 "Mode Tampilan: " + getModeOverrideLabel(),
                 "Putar Link / ID YouTube",
@@ -901,23 +914,28 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
                 .setTitle(title)
                 .setItems(options, (dialog, which) -> {
                     if (which == 0) {
-                        Toast.makeText(this, "Memeriksa update modul...", Toast.LENGTH_SHORT).show();
+                        appUpdater.checkForUpdateAsync(this, getUpdateUrl(), false);
+                    } else if (which == 1) {
+                        Toast.makeText(this, "Memeriksa update engine YT...", Toast.LENGTH_SHORT).show();
                         updater.checkAndUpdateAsync(getUpdateUrl(), (updated, version, message) -> {
                             if (isAlive()) {
+                                if (updater.getInstalledConfigVersion() >= InnerTubeExtractor.BUILTIN_CONFIG_VERSION) {
+                                    com.scanpro.smartyt.core.VisionOsResolver.applyConfig(updater.getModuleConfig());
+                                }
                                 Toast.makeText(this, message, Toast.LENGTH_LONG).show();
                             }
                         });
-                    } else if (which == 1) {
-                        showUpdateUrlDialog();
                     } else if (which == 2) {
-                        showModeOverrideDialog();
+                        showUpdateUrlDialog();
                     } else if (which == 3) {
-                        showDirectUrlDialog();
+                        showModeOverrideDialog();
                     } else if (which == 4) {
+                        showDirectUrlDialog();
+                    } else if (which == 5) {
                         boolean nextVal = !com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(this);
                         com.scanpro.smartyt.core.AppPrefs.setAutoplayEnabled(this, nextVal);
                         Toast.makeText(this, "Autoplay: " + (nextVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-                    } else if (which == 5) {
+                    } else if (which == 6) {
                         final String[] qLabels = {"Auto (Terbaik <=1080p)", "1080p", "720p", "480p", "360p", "Audio saja"};
                         final int[] qValues = {0, 1080, 720, 480, 360, -1};
                         new AlertDialog.Builder(this)

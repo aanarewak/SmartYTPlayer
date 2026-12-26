@@ -1,0 +1,37 @@
+name: Sync YouTube Engine Config
+
+on:
+  schedule:
+    - cron: '17 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Sync client versions from YouTube & yt-dlp
+        run: python3 updates/sync_yt_clients.py
+
+      - name: Commit & push if changed
+        run: |
+          if git diff --quiet updates/module_version.json; then
+            echo "Tidak ada pembaruan engine YT."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates/module_version.json
+          CFG_VER=$(python3 -c "import json; print(json.load(open('updates/module_version.json'))['config_version'])")
+          git commit -m "chore: auto-sync YT engine config v${CFG_VER} from YouTube & yt-dlp"
+          git push origin HEAD:main

@@ -16,3 +16,7 @@ updates/dex_out/
 updates/*.dex
 keystore.properties
 *.p12
+
+*.jks
+*.keystore
+keystore.properties
