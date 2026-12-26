@@ -31,9 +31,12 @@ public class InnerTubeExtractor {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static final String DEFAULT_WEB_VER = "2.20250115.00.00";
-    private static final String DEFAULT_ANDROID_VR_VER = "1.61.48";
-    private static final String DEFAULT_IOS_VER = "19.45.4";
-    private static final String DEFAULT_ANDROID_VER = "19.44.38";
+    private static final String DEFAULT_ANDROID_VR_VER = "1.65.10";
+    private static final String DEFAULT_IOS_VER = "20.10.4";
+    private static final String DEFAULT_IOS_OS_VER = "18.3.2.22D82";
+    private static final String DEFAULT_ANDROID_VER = "20.10.38";
+    public static final int BUILTIN_CONFIG_VERSION = 2;
+    private static final long VISITOR_TTL_MS = 30L * 60L * 1000L;
 
     private static final Pattern VIDEO_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{11}$");
     private static final Pattern URL_ID_PATTERN = Pattern.compile(
@@ -41,6 +44,9 @@ public class InnerTubeExtractor {
 
     private final OkHttpClient client;
     private final ModuleUpdater updater;
+    private final Object visitorLock = new Object();
+    private volatile String visitorData = "";
+    private volatile long visitorDataFetchedAt = 0L;
 
     public InnerTubeExtractor(Context context) {
         this.client = HttpClientProvider.getClient();
@@ -61,6 +67,9 @@ public class InnerTubeExtractor {
     }
 
     private JSONObject getConfig() {
+        if (updater.getInstalledConfigVersion() < BUILTIN_CONFIG_VERSION) {
+            return new JSONObject();
+        }
         JSONObject cfg = updater.getModuleConfig();
         return cfg != null ? cfg : new JSONObject();
     }
@@ -73,11 +82,65 @@ public class InnerTubeExtractor {
         return getConfig().optString("innertube_region", "ID");
     }
 
+    private String getWebVersion() {
+        return getConfig().optString("web_version", DEFAULT_WEB_VER);
+    }
+
+    private void captureVisitorData(JSONObject res) {
+        if (res == null) return;
+        JSONObject rc = res.optJSONObject("responseContext");
+        if (rc == null) return;
+        String vd = rc.optString("visitorData", "");
+        if (vd != null && !vd.isEmpty()) {
+            visitorData = vd;
+            visitorDataFetchedAt = System.currentTimeMillis();
+        }
+    }
+
+    private String ensureVisitorData(boolean forceRefresh) {
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && !visitorData.isEmpty() && (now - visitorDataFetchedAt) < VISITOR_TTL_MS) {
+            return visitorData;
+        }
+        synchronized (visitorLock) {
+            now = System.currentTimeMillis();
+            if (!forceRefresh && !visitorData.isEmpty() && (now - visitorDataFetchedAt) < VISITOR_TTL_MS) {
+                return visitorData;
+            }
+            try {
+                JSONObject body = new JSONObject();
+                body.put("context", buildWebContext(false));
+                body.put("browseId", "FEwhat_to_watch");
+                JSONObject res = postJson(
+                        BASE_URL + "/browse?prettyPrint=false",
+                        body,
+                        WEB_UA,
+                        "1",
+                        getWebVersion(),
+                        null
+                );
+                captureVisitorData(res);
+                Log.i(TAG, "visitorData diperbarui (len=" + visitorData.length() + ")");
+            } catch (Exception e) {
+                Log.w(TAG, "Gagal mengambil visitorData: " + e.getMessage());
+            }
+            return visitorData;
+        }
+    }
+
     public List<VideoItem> fetchHomeFeed() throws Exception {
         JSONObject body = new JSONObject();
-        body.put("context", buildWebContext());
+        body.put("context", buildWebContext(true));
         body.put("browseId", "FEwhat_to_watch");
-        JSONObject res = postJson(BASE_URL + "/browse?prettyPrint=false", body, WEB_UA, null);
+        JSONObject res = postJson(
+                BASE_URL + "/browse?prettyPrint=false",
+                body,
+                WEB_UA,
+                "1",
+                getWebVersion(),
+                visitorData
+        );
+        captureVisitorData(res);
         List<VideoItem> items = parseVideoList(res, false);
         if (items.isEmpty()) {
             return search("musik indonesia terbaru", false, false);
@@ -99,14 +162,21 @@ public class InnerTubeExtractor {
 
     public List<VideoItem> search(String query, boolean liveOnly, boolean shortsOnly) throws Exception {
         JSONObject body = new JSONObject();
-        body.put("context", buildWebContext());
+        body.put("context", buildWebContext(true));
         String finalQuery = query != null ? query.trim() : "";
         body.put("query", finalQuery);
         if (liveOnly) {
-            // Filter pencarian YouTube: Live
-            body.put("params", "EgJAAQ%3D%3D");
+            body.put("params", "EgJAAQ==");
         }
-        JSONObject res = postJson(BASE_URL + "/search?prettyPrint=false", body, WEB_UA, null);
+        JSONObject res = postJson(
+                BASE_URL + "/search?prettyPrint=false",
+                body,
+                WEB_UA,
+                "1",
+                getWebVersion(),
+                visitorData
+        );
+        captureVisitorData(res);
         List<VideoItem> parsed = parseVideoList(res, shortsOnly);
         if (!liveOnly) {
             return parsed;
@@ -121,6 +191,10 @@ public class InnerTubeExtractor {
     }
 
     public ResolvedStream resolveStream(String videoIdOrUrl, boolean isShortHint) throws Exception {
+        return resolveStream(videoIdOrUrl, isShortHint, 1080);
+    }
+
+    public ResolvedStream resolveStream(String videoIdOrUrl, boolean isShortHint, int maxHeight) throws Exception {
         String videoId = extractVideoId(videoIdOrUrl);
         if (videoId.isEmpty()) {
             throw new IllegalArgumentException("ID atau URL YouTube tidak valid");
@@ -129,13 +203,28 @@ public class InnerTubeExtractor {
         // 1. Coba modul dinamis .dex jika sudah diunduh ModuleUpdater
         ResolvedStream dynamicResult = tryDynamicDexModule(videoId, isShortHint);
         if (dynamicResult != null && dynamicResult.isValid()) {
+            Log.i(TAG, "Stream OK via " + dynamicResult.source + " -> " + videoId);
             return dynamicResult;
+        }
+
+        // 1b. Prioritas VISIONOS (bebas 403 > 1MB/3MB + cadangan HLS manifest)
+        VisionOsResolver.VisionOsStream vos = VisionOsResolver.resolve(videoId, maxHeight);
+        if (vos != null && !vos.videoUrl.isEmpty()) {
+            Log.i(TAG, "Stream OK via VISIONOS -> " + videoId + " live=" + vos.isLive);
+            return new ResolvedStream(
+                    vos.videoId, vos.title, vos.author,
+                    vos.videoUrl, vos.audioUrl, vos.hlsManifestUrl,
+                    vos.isLive, isShortHint, "VISIONOS");
         }
 
         JSONObject cfg = getConfig();
         String lastError = "Stream tidak ditemukan";
 
-        // 2. Coba beberapa klien InnerTube (urutan bisa diubah lewat config_json)
+        // 2. Pastikan visitorData tersedia sebelum memanggil /player
+        String vd = ensureVisitorData(false);
+        boolean refreshedVisitor = false;
+
+        // 3. Coba beberapa klien InnerTube (urutan bisa diubah lewat config_json)
         String[] clients = {"ANDROID_VR", "IOS", "ANDROID"};
         JSONArray cfgClients = cfg.optJSONArray("client_order");
         if (cfgClients != null && cfgClients.length() > 0) {
@@ -146,22 +235,40 @@ public class InnerTubeExtractor {
         }
 
         for (String clientName : clients) {
-            try {
-                ResolvedStream stream = resolveWithInnerTubeClient(clientName, videoId, isShortHint, cfg);
-                if (stream != null && stream.isValid()) {
-                    return stream;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    ResolvedStream stream = resolveWithInnerTubeClient(clientName, videoId, isShortHint, cfg, vd);
+                    if (stream != null && stream.isValid()) {
+                        Log.i(TAG, "Stream OK via " + stream.source + " -> " + videoId);
+                        return stream;
+                    }
+                    break;
+                } catch (Exception e) {
+                    String msg = e.getMessage() != null ? e.getMessage() : "Error";
+                    lastError = clientName + ": " + msg;
+                    Log.w(TAG, "Client gagal -> " + lastError);
+
+                    String lower = msg.toLowerCase();
+                    boolean looksLikeBotGate = lower.contains("login") || lower.contains("bot") || lower.contains("sign in");
+                    if (attempt == 0 && !refreshedVisitor && looksLikeBotGate) {
+                        refreshedVisitor = true;
+                        String freshVd = ensureVisitorData(true);
+                        if (!freshVd.isEmpty() && !freshVd.equals(vd)) {
+                            vd = freshVd;
+                            continue;
+                        }
+                    }
+                    break;
                 }
-            } catch (Exception e) {
-                lastError = clientName + ": " + e.getMessage();
-                Log.w(TAG, "Client gagal -> " + lastError);
             }
         }
 
-        // 3. Fallback API eksternal jika dikonfigurasi di config_json (mis. yt-dlp wrapper pribadi)
+        // 4. Fallback API eksternal jika dikonfigurasi di config_json
         String fallbackApi = cfg.optString("fallback_api_url", "");
         if (!fallbackApi.isEmpty()) {
             ResolvedStream fb = resolveWithFallbackApi(fallbackApi, videoId, isShortHint);
             if (fb != null && fb.isValid()) {
+                Log.i(TAG, "Stream OK via " + fb.source + " -> " + videoId);
                 return fb;
             }
         }
@@ -186,21 +293,26 @@ public class InnerTubeExtractor {
     }
 
     private ResolvedStream resolveWithInnerTubeClient(String clientName, String videoId,
-                                                      boolean isShortHint, JSONObject cfg) throws Exception {
+                                                      boolean isShortHint, JSONObject cfg,
+                                                      String vd) throws Exception {
         JSONObject clientObj = new JSONObject();
         String userAgent;
         String clientIdHeader;
+        String clientVerHeader;
 
         if ("IOS".equalsIgnoreCase(clientName)) {
             String ver = cfg.optString("ios_version", DEFAULT_IOS_VER);
+            String osVer = cfg.optString("ios_os_version", DEFAULT_IOS_OS_VER);
             clientObj.put("clientName", "IOS");
             clientObj.put("clientVersion", ver);
             clientObj.put("deviceMake", "Apple");
             clientObj.put("deviceModel", "iPhone16,2");
             clientObj.put("osName", "iPhone");
-            clientObj.put("osVersion", "18.1.0.22B83");
-            userAgent = "com.google.ios.youtube/" + ver + " (iPhone16,2; U; CPU iOS 18_1 like Mac OS X;)";
+            clientObj.put("osVersion", osVer);
+            userAgent = "com.google.ios.youtube/" + ver + " (iPhone16,2; U; CPU iOS "
+                    + iosUaVersion(osVer) + " like Mac OS X;)";
             clientIdHeader = "5";
+            clientVerHeader = ver;
         } else if ("ANDROID".equalsIgnoreCase(clientName)) {
             String ver = cfg.optString("android_version", DEFAULT_ANDROID_VER);
             clientObj.put("clientName", "ANDROID");
@@ -210,6 +322,7 @@ public class InnerTubeExtractor {
             clientObj.put("osVersion", "14");
             userAgent = "com.google.android.youtube/" + ver + " (Linux; U; Android 14) gzip";
             clientIdHeader = "3";
+            clientVerHeader = ver;
         } else {
             String ver = cfg.optString("android_vr_version", DEFAULT_ANDROID_VR_VER);
             clientObj.put("clientName", "ANDROID_VR");
@@ -219,12 +332,17 @@ public class InnerTubeExtractor {
             clientObj.put("deviceModel", "Quest 3");
             clientObj.put("osName", "Android");
             clientObj.put("osVersion", "12L");
-            userAgent = "com.google.android.apps.youtube.vr.oculus/" + ver + " (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+            userAgent = "com.google.android.apps.youtube.vr.oculus/" + ver
+                    + " (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
             clientIdHeader = "28";
+            clientVerHeader = ver;
         }
 
         clientObj.put("hl", getLang());
         clientObj.put("gl", getRegion());
+        if (vd != null && !vd.isEmpty()) {
+            clientObj.put("visitorData", vd);
+        }
 
         JSONObject contextObj = new JSONObject();
         contextObj.put("client", clientObj);
@@ -235,8 +353,28 @@ public class InnerTubeExtractor {
         body.put("contentCheckOk", true);
         body.put("racyCheckOk", true);
 
-        JSONObject json = postJson(BASE_URL + "/player?prettyPrint=false", body, userAgent, clientIdHeader);
+        Log.i(TAG, "Player req -> client=" + clientName + " ver=" + clientVerHeader + " vdLen=" + (vd != null ? vd.length() : 0));
+        JSONObject json = postJson(
+                BASE_URL + "/player?prettyPrint=false",
+                body,
+                userAgent,
+                clientIdHeader,
+                clientVerHeader,
+                vd
+        );
         return parsePlayerResponse(json, videoId, isShortHint, clientName);
+    }
+
+    private String iosUaVersion(String osVer) {
+        if (osVer == null || osVer.isEmpty()) return "18_3_2";
+        String[] parts = osVer.split("\\.");
+        if (parts.length >= 3) {
+            return parts[0] + "_" + parts[1] + "_" + parts[2];
+        }
+        if (parts.length == 2) {
+            return parts[0] + "_" + parts[1];
+        }
+        return parts[0];
     }
 
     private ResolvedStream parsePlayerResponse(JSONObject json, String videoId,
@@ -265,7 +403,7 @@ public class InnerTubeExtractor {
 
         String hlsUrl = sd.optString("hlsManifestUrl", "");
 
-        // 1. Muxed format (video + audio jadi satu file, sangat aman untuk fallback STB/Android 4.x)
+        // 1. Muxed format (video + audio satu file, sangat aman untuk fallback STB/Android 4.x)
         String bestMuxedUrl = "";
         int bestMuxedScore = -1;
         JSONArray formats = sd.optJSONArray("formats");
@@ -303,7 +441,7 @@ public class InnerTubeExtractor {
 
                 if (mime.startsWith("video/")) {
                     int h = f.optInt("height", 0);
-                    if (h > 1080) continue; // Jaga tetap ringan di HP/STB lama
+                    if (h > 1080) continue;
                     int codecBonus = (mime.contains("video/mp4") && mime.contains("avc1")) ? 5000 :
                             (mime.contains("video/mp4") ? 2000 : 0);
                     int score = codecBonus + h * 10 + (bitrate / 100000);
@@ -322,12 +460,10 @@ public class InnerTubeExtractor {
             }
         }
 
-        // Pemilihan stream terbaik
         if (isLive && !hlsUrl.isEmpty()) {
             return new ResolvedStream(videoId, title, author, hlsUrl, "", bestMuxedUrl, true, false, source + "_HLS");
         }
         if (!hlsUrl.isEmpty()) {
-            // HLS adaptif memungkinkan pemilihan kualitas otomatis/manual mulus di ExoPlayer
             return new ResolvedStream(videoId, title, author, hlsUrl, "", bestMuxedUrl, isLive, isShort, source + "_HLS");
         }
         if (!bestVideoUrl.isEmpty() && !bestAudioUrl.isEmpty()) {
@@ -381,19 +517,24 @@ public class InnerTubeExtractor {
         return new ResolvedStream(videoId, title, author, vUrl, aUrl, fb, isLive, isShort, source);
     }
 
-    private JSONObject buildWebContext() throws Exception {
+    private JSONObject buildWebContext(boolean includeVisitor) throws Exception {
         JSONObject clientObj = new JSONObject();
         clientObj.put("clientName", "WEB");
-        clientObj.put("clientVersion", getConfig().optString("web_version", DEFAULT_WEB_VER));
+        clientObj.put("clientVersion", getWebVersion());
         clientObj.put("hl", getLang());
         clientObj.put("gl", getRegion());
+        if (includeVisitor && !visitorData.isEmpty()) {
+            clientObj.put("visitorData", visitorData);
+        }
 
         JSONObject contextObj = new JSONObject();
         contextObj.put("client", clientObj);
         return contextObj;
     }
 
-    private JSONObject postJson(String url, JSONObject body, String userAgent, String clientIdHeader) throws Exception {
+    private JSONObject postJson(String url, JSONObject body, String userAgent,
+                                String clientIdHeader, String clientVerHeader,
+                                String visitorId) throws Exception {
         Request.Builder rb = new Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
@@ -401,6 +542,12 @@ public class InnerTubeExtractor {
                 .header("Accept-Language", getLang() + "-" + getRegion() + "," + getLang() + ";q=0.9");
         if (clientIdHeader != null && !clientIdHeader.isEmpty()) {
             rb.header("X-YouTube-Client-Name", clientIdHeader);
+        }
+        if (clientVerHeader != null && !clientVerHeader.isEmpty()) {
+            rb.header("X-YouTube-Client-Version", clientVerHeader);
+        }
+        if (visitorId != null && !visitorId.isEmpty()) {
+            rb.header("X-Goog-Visitor-Id", visitorId);
         }
         Request req = rb.post(RequestBody.create(JSON_MEDIA_TYPE, body.toString())).build();
         try (Response res = client.newCall(req).execute()) {
@@ -483,7 +630,7 @@ public class InnerTubeExtractor {
                 || views.toLowerCase().contains("menonton")));
         boolean isShort = forceShort || isShortEndpoint(vr.optJSONObject("navigationEndpoint"));
 
-        return new VideoItem(videoId, title, author, thumb, isLive ? "LIVE" : duration, views, isLive, isShort);
+        return new VideoItem(videoId, title, author, thumb, isLive ? "LIVE" : duration, views, isLive, isShort, extractChannelAvatar(vr), extractChannelId(vr));
     }
 
     private VideoItem parseReelItemRenderer(JSONObject rr) {
@@ -493,7 +640,7 @@ public class InnerTubeExtractor {
         String title = readText(rr.optJSONObject("headline"));
         String views = readText(rr.optJSONObject("viewCountText"));
         String thumb = readThumbnail(rr.optJSONObject("thumbnail"), videoId);
-        return new VideoItem(videoId, title, "Shorts", thumb, "SHORT", views, false, true);
+        return new VideoItem(videoId, title, "Shorts", thumb, "SHORT", views, false, true, extractChannelAvatar(rr), extractChannelId(rr));
     }
 
     private VideoItem parseShortsLockup(JSONObject sl) {
@@ -522,7 +669,7 @@ public class InnerTubeExtractor {
         }
 
         String thumb = "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
-        return new VideoItem(videoId, title, "Shorts", thumb, "SHORT", views, false, true);
+        return new VideoItem(videoId, title, "Shorts", thumb, "SHORT", views, false, true, extractChannelAvatar(sl), extractChannelId(sl));
     }
 
     private boolean isShortEndpoint(JSONObject nav) {
@@ -582,7 +729,6 @@ public class InnerTubeExtractor {
         if (thumbObj != null) {
             JSONArray arr = thumbObj.optJSONArray("thumbnails");
             if (arr != null && arr.length() > 0) {
-                // Ambil resolusi menengah agar hemat RAM di STB/HP lawas
                 int pick = Math.min(arr.length() - 1, 1);
                 JSONObject t = arr.optJSONObject(pick);
                 if (t != null) {
@@ -594,5 +740,115 @@ public class InnerTubeExtractor {
             }
         }
         return "https://i.ytimg.com/vi/" + videoId + "/mqdefault.jpg";
+    }
+
+    private static String normalizeThumbUrl(String url) {
+        if (url == null) return "";
+        String u = url.trim();
+        if (u.startsWith("//")) return "https:" + u;
+        return u;
+    }
+
+    private static String pickFirstThumbUrl(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return "";
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj != null) {
+                String u = normalizeThumbUrl(obj.optString("url", ""));
+                if (!u.isEmpty()) return u;
+            }
+        }
+        return "";
+    }
+
+    private static String extractChannelAvatar(JSONObject renderer) {
+        if (renderer == null) return "";
+        JSONObject supported = renderer.optJSONObject("channelThumbnailSupportedRenderers");
+        if (supported != null) {
+            JSONObject withLink = supported.optJSONObject("channelThumbnailWithLinkRenderer");
+            if (withLink != null) {
+                JSONObject th = withLink.optJSONObject("thumbnail");
+                if (th != null) {
+                    String u = pickFirstThumbUrl(th.optJSONArray("thumbnails"));
+                    if (!u.isEmpty()) return u;
+                }
+            }
+        }
+        JSONObject chThumb = renderer.optJSONObject("channelThumbnail");
+        if (chThumb != null) {
+            String u = pickFirstThumbUrl(chThumb.optJSONArray("thumbnails"));
+            if (!u.isEmpty()) return u;
+        }
+        JSONObject avatar = renderer.optJSONObject("avatar");
+        JSONObject dec = avatar != null
+                ? avatar.optJSONObject("decoratedAvatarViewModel")
+                : renderer.optJSONObject("decoratedAvatarViewModel");
+        if (dec != null) {
+            JSONObject av = dec.optJSONObject("avatar");
+            if (av != null) {
+                JSONObject avm = av.optJSONObject("avatarViewModel");
+                if (avm != null) {
+                    JSONObject img = avm.optJSONObject("image");
+                    if (img != null) {
+                        String u = pickFirstThumbUrl(img.optJSONArray("sources"));
+                        if (!u.isEmpty()) return u;
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String extractBrowseIdFromRuns(JSONObject obj) {
+        if (obj == null) return "";
+        JSONArray runs = obj.optJSONArray("runs");
+        if (runs != null) {
+            for (int i = 0; i < runs.length(); i++) {
+                JSONObject r = runs.optJSONObject(i);
+                if (r == null) continue;
+                JSONObject nav = r.optJSONObject("navigationEndpoint");
+                if (nav != null) {
+                    JSONObject be = nav.optJSONObject("browseEndpoint");
+                    if (be != null) {
+                        String bid = be.optString("browseId", "");
+                        if (bid.startsWith("UC")) return bid;
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String extractChannelId(JSONObject renderer) {
+        if (renderer == null) return "";
+        JSONObject supported = renderer.optJSONObject("channelThumbnailSupportedRenderers");
+        if (supported != null) {
+            JSONObject withLink = supported.optJSONObject("channelThumbnailWithLinkRenderer");
+            if (withLink != null) {
+                JSONObject nav = withLink.optJSONObject("navigationEndpoint");
+                if (nav != null) {
+                    JSONObject be = nav.optJSONObject("browseEndpoint");
+                    if (be != null) {
+                        String bid = be.optString("browseId", "");
+                        if (bid.startsWith("UC")) return bid;
+                    }
+                }
+            }
+        }
+        String bid = extractBrowseIdFromRuns(renderer.optJSONObject("ownerText"));
+        if (!bid.isEmpty()) return bid;
+        bid = extractBrowseIdFromRuns(renderer.optJSONObject("longBylineText"));
+        if (!bid.isEmpty()) return bid;
+        bid = extractBrowseIdFromRuns(renderer.optJSONObject("shortBylineText"));
+        if (!bid.isEmpty()) return bid;
+        JSONObject nav = renderer.optJSONObject("navigationEndpoint");
+        if (nav != null) {
+            JSONObject rwe = nav.optJSONObject("reelWatchEndpoint");
+            if (rwe != null) {
+                String ch = rwe.optString("channelId", "");
+                if (ch.startsWith("UC")) return ch;
+            }
+        }
+        return "";
     }
 }

@@ -14,6 +14,7 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.util.Log;
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
@@ -30,12 +31,18 @@ import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.dash.DashMediaSource;
 import com.google.android.exoplayer2.source.hls.HlsMediaSource;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
+import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSourceFactory;
 import com.google.android.exoplayer2.util.MimeTypes;
 import java.util.ArrayList;
 import java.util.List;
 
 public class PlayerService extends Service {
+    private static volatile PlayerService activeInstance;
+
+    public static PlayerService getActiveInstance() {
+        return activeInstance;
+    }
     public static final String CHANNEL_ID = "smartyt_playback_channel";
     public static final int NOTIF_ID = 1001;
 
@@ -44,8 +51,7 @@ public class PlayerService extends Service {
     public static final String ACTION_PREV = "com.scanpro.smartyt.ACTION_PREV";
     public static final String ACTION_STOP = "com.scanpro.smartyt.ACTION_STOP";
 
-    private static final String DEFAULT_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+    private static final String DEFAULT_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
     public static class QueueItem {
         public final String videoId;
@@ -56,14 +62,25 @@ public class PlayerService extends Service {
         public final boolean isLive;
         public final boolean isShort;
 
+        public final String fallbackMuxedUrl;
+        public final String channelAvatarUrl;
+
         public QueueItem(String videoId, String title, String author,
                          String videoUrl, String audioUrl, boolean isLive, boolean isShort) {
+            this(videoId, title, author, videoUrl, audioUrl, "", "", isLive, isShort);
+        }
+
+        public QueueItem(String videoId, String title, String author,
+                         String videoUrl, String audioUrl, String fallbackMuxedUrl,
+                         String channelAvatarUrl, boolean isLive, boolean isShort) {
             this.videoId = videoId != null ? videoId : "";
             this.title = title != null ? title : "SmartYT Lite";
             this.author = author != null ? author : "";
             this.videoUrl = videoUrl != null ? videoUrl : "";
             this.audioUrl = audioUrl != null ? audioUrl : "";
             this.isLive = isLive;
+            this.fallbackMuxedUrl = fallbackMuxedUrl != null ? fallbackMuxedUrl : "";
+            this.channelAvatarUrl = channelAvatarUrl != null ? channelAvatarUrl : "";
             this.isShort = isShort;
         }
     }
@@ -87,6 +104,11 @@ public class PlayerService extends Service {
     private int currentIndex = -1;
     private QueueItem currentItem;
     private int currentMaxHeight = 0; // 0 = Auto, -1 = Audio Only
+    private boolean triedFallbackForCurrent = false;
+    private final java.util.Set<String> playedVideoIds = new java.util.HashSet<>();
+    private volatile int playbackGeneration = 0;
+    private volatile boolean isAutoResolvingNext = false;
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean isForegroundStarted = false;
     private PlaybackListener listener;
 
@@ -107,6 +129,7 @@ public class PlayerService extends Service {
     }
 
     private void initPlayer() {
+        currentMaxHeight = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(this);
         trackSelector = new DefaultTrackSelector(this);
         player = new SimpleExoPlayer.Builder(this)
                 .setTrackSelector(trackSelector)
@@ -125,8 +148,13 @@ public class PlayerService extends Service {
                 if (listener != null) {
                     listener.onBufferingChanged(state == Player.STATE_BUFFERING);
                 }
-                if (state == Player.STATE_ENDED && hasNext()) {
-                    playNext();
+                if (state == Player.STATE_ENDED && !isCurrentLive()
+                        && com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(PlayerService.this)) {
+                    if (hasNext()) {
+                        playNext();
+                        return;
+                    }
+                    tryAutoplayNextRelated();
                     return;
                 }
                 updateMediaSessionState();
@@ -144,8 +172,24 @@ public class PlayerService extends Service {
 
             @Override
             public void onPlayerError(ExoPlaybackException error) {
+                Log.e("PlayerService", "Playback error (triedFallback=" + triedFallbackForCurrent + ")", error);
+                if (!triedFallbackForCurrent && currentItem != null
+                        && !currentItem.audioUrl.isEmpty()
+                        && !currentItem.fallbackMuxedUrl.isEmpty()
+                        && player != null) {
+                    triedFallbackForCurrent = true;
+                    Log.w("PlayerService", "Mencoba fallback muxed stream untuk " + currentItem.videoId);
+                    MediaSource fbSource = buildMediaSource(createDataSourceFactory(), currentItem.fallbackMuxedUrl);
+                    player.setMediaSource(fbSource);
+                    player.prepare();
+                    player.setPlayWhenReady(true);
+                    return;
+                }
                 if (listener != null) {
-                    String detail = error.getMessage() != null ? error.getMessage() : "Gagal memutar stream";
+                    Throwable cause = error.getCause();
+                    String detail = (cause != null && cause.getMessage() != null && !cause.getMessage().isEmpty())
+                            ? cause.getMessage()
+                            : (error.getMessage() != null ? error.getMessage() : "Gagal memutar stream");
                     listener.onPlaybackError(detail);
                 }
                 updateMediaSessionState();
@@ -156,6 +200,7 @@ public class PlayerService extends Service {
 
     @SuppressWarnings("deprecation")
     private void initMediaSession() {
+        activeInstance = this;
         mediaSession = new MediaSessionCompat(this, "SmartYTMediaSession");
         mediaSession.setFlags(
                 MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
@@ -233,8 +278,13 @@ public class PlayerService extends Service {
     }
 
     public void setPlaybackListener(PlaybackListener listener) {
+        setPlaybackListener(listener, true);
+    }
+
+    public void setPlaybackListener(PlaybackListener listener, boolean emitCurrent) {
+        activeInstance = this;
         this.listener = listener;
-        if (listener != null && currentItem != null) {
+        if (emitCurrent && listener != null && currentItem != null) {
             listener.onMetadataChanged(currentItem);
             if (player != null) {
                 listener.onIsPlayingChanged(player.isPlaying());
@@ -243,13 +293,39 @@ public class PlayerService extends Service {
         }
     }
 
+    public void removePlaybackListener(PlaybackListener target) {
+        if (this.listener == target) {
+            this.listener = null;
+        }
+    }
+
+    public boolean hasActivePlayback() {
+        return currentItem != null && player != null
+                && (isForegroundStarted || player.getPlayWhenReady());
+    }
+
+    public void smartTogglePlayPause() {
+        if (player == null) return;
+        player.setPlayWhenReady(!player.getPlayWhenReady());
+        updateMediaSessionState();
+        updateNotification();
+    }
+
     public void playStream(String url, String title) {
         playQueue(singletonList(new QueueItem("", title, "", url, "", false, false)), 0);
     }
 
     public void playStream(String videoUrl, String audioUrl, String title,
                            String author, String videoId, boolean isLive, boolean isShort) {
-        QueueItem item = new QueueItem(videoId, title, author, videoUrl, audioUrl, isLive, isShort);
+        android.util.Log.i("SmartYTFlow", "PS.playStream id=" + videoId + " title=" + title + " hasAudio=" + (audioUrl != null && !audioUrl.isEmpty())); QueueItem item = new QueueItem(videoId, title, author, videoUrl, audioUrl, isLive, isShort);
+        playQueue(singletonList(item), 0);
+    }
+
+    public void playStream(String videoUrl, String audioUrl, String fallbackMuxedUrl,
+                           String title, String author, String channelAvatarUrl,
+                           String videoId, boolean isLive, boolean isShort) {
+        android.util.Log.i("SmartYTFlow", "PS.playStream id=" + videoId + " title=" + title + " hasAudio=" + (audioUrl != null && !audioUrl.isEmpty())); QueueItem item = new QueueItem(videoId, title, author, videoUrl, audioUrl,
+                fallbackMuxedUrl, channelAvatarUrl, isLive, isShort);
         playQueue(singletonList(item), 0);
     }
 
@@ -275,8 +351,17 @@ public class PlayerService extends Service {
         if (!wakeLock.isHeld()) wakeLock.acquire();
         if (wifiLock != null && !wifiLock.isHeld()) wifiLock.acquire();
 
-        DefaultHttpDataSourceFactory dataSourceFactory =
-                new DefaultHttpDataSourceFactory(DEFAULT_USER_AGENT, 15000, 15000, true);
+        playbackGeneration++;
+        isAutoResolvingNext = false;
+        if (currentItem.videoId != null && !currentItem.videoId.isEmpty()) {
+            if (playedVideoIds.size() > 60) playedVideoIds.clear();
+            playedVideoIds.add(currentItem.videoId);
+        }
+        triedFallbackForCurrent = false;
+        Log.i("PlayerService", "Load stream id=" + currentItem.videoId
+                + " adaptive=" + (!currentItem.audioUrl.isEmpty())
+                + " hasFallback=" + (!currentItem.fallbackMuxedUrl.isEmpty()));
+        DataSource.Factory dataSourceFactory = createDataSourceFactory();
         MediaSource videoSource = buildMediaSource(dataSourceFactory, currentItem.videoUrl);
 
         if (currentItem.audioUrl != null && !currentItem.audioUrl.isEmpty()) {
@@ -299,10 +384,16 @@ public class PlayerService extends Service {
         }
     }
 
-    private MediaSource buildMediaSource(DefaultHttpDataSourceFactory factory, String url) {
+        private DataSource.Factory createDataSourceFactory() {
+        DefaultHttpDataSourceFactory httpFactory =
+                new DefaultHttpDataSourceFactory(DEFAULT_USER_AGENT, 15000, 15000, true);
+        return new ChunkedYoutubeDataSource.Factory(httpFactory);
+    }
+
+    private MediaSource buildMediaSource(DataSource.Factory factory, String url) {
         Uri uri = Uri.parse(url);
         String lower = url.toLowerCase();
-        if (lower.contains(".m3u8") || lower.contains("hls_playlist") || lower.contains("/manifest/hls")) {
+        if (lower.contains(".m3u8") || url.contains("hls_variant") || url.contains("hls_playlist") || lower.contains("hls_playlist") || lower.contains("/manifest/hls")) {
             MediaItem item = new MediaItem.Builder()
                     .setUri(uri)
                     .setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -347,6 +438,8 @@ public class PlayerService extends Service {
     }
 
     public void stopPlayback() {
+        playbackGeneration++;
+        isAutoResolvingNext = false;
         if (player != null) {
             player.stop();
         }
@@ -359,6 +452,7 @@ public class PlayerService extends Service {
         } else {
             stopForeground(true);
         }
+        currentItem = null;
         isForegroundStarted = false;
         stopSelf();
     }
@@ -381,6 +475,115 @@ public class PlayerService extends Service {
             }
         }
         trackSelector.setParameters(builder);
+    }
+
+    public void switchStreamQuality(int maxHeight, String newVideoUrl, String newAudioUrl) {
+        this.currentMaxHeight = maxHeight;
+        if (player == null || currentItem == null) return;
+        if (maxHeight == -1 || isCurrentLive()
+                || newVideoUrl == null || newVideoUrl.isEmpty()
+                || newVideoUrl.equals(currentItem.videoUrl)) {
+            applyVideoQuality(maxHeight);
+            return;
+        }
+        long pos = Math.max(0L, player.getCurrentPosition());
+        boolean wasPlaying = player.getPlayWhenReady();
+        String audioToUse = (newAudioUrl != null && !newAudioUrl.isEmpty()) ? newAudioUrl : currentItem.audioUrl;
+        QueueItem updated = new QueueItem(
+                currentItem.videoId, currentItem.title, currentItem.author,
+                newVideoUrl, audioToUse, currentItem.fallbackMuxedUrl,
+                currentItem.channelAvatarUrl, currentItem.isLive, currentItem.isShort
+        );
+        currentItem = updated;
+        if (currentIndex >= 0 && currentIndex < queue.size()) {
+            queue.set(currentIndex, updated);
+        }
+        triedFallbackForCurrent = false;
+        DataSource.Factory dsf = createDataSourceFactory();
+        MediaSource vSrc = buildMediaSource(dsf, updated.videoUrl);
+        if (updated.audioUrl != null && !updated.audioUrl.isEmpty()) {
+            MediaSource aSrc = buildMediaSource(dsf, updated.audioUrl);
+            player.setMediaSource(new MergingMediaSource(vSrc, aSrc));
+        } else {
+            player.setMediaSource(vSrc);
+        }
+        player.seekTo(pos);
+        player.prepare();
+        player.setPlayWhenReady(wasPlaying);
+        applyVideoQuality(maxHeight);
+    }
+
+    private void tryAutoplayNextRelated() {
+        if (isAutoResolvingNext || currentItem == null) return;
+        final String curId = currentItem.videoId != null ? currentItem.videoId : "";
+        final boolean curShort = currentItem.isShort;
+        final int gen = playbackGeneration;
+        isAutoResolvingNext = true;
+
+        java.util.List<com.scanpro.smartyt.core.VideoItem> candidates =
+                com.scanpro.smartyt.core.HistoryHelper.dedupeExcluding(
+                        com.scanpro.smartyt.core.FeedCache.getRelated(curId, 40), curId);
+        if (candidates.isEmpty() && !curId.isEmpty()) {
+            candidates = com.scanpro.smartyt.core.HistoryHelper.dedupeExcluding(
+                    com.scanpro.smartyt.core.FeedCache.getRelated("", 40), curId);
+        }
+        final java.util.List<com.scanpro.smartyt.core.VideoItem> ordered = new java.util.ArrayList<>();
+        for (com.scanpro.smartyt.core.VideoItem v : candidates) {
+            if (v == null || v.videoId == null || v.videoId.isEmpty()) continue;
+            if (v.isLive) continue;
+            if (playedVideoIds.contains(v.videoId)) continue;
+            if (!curShort && v.isShort) continue;
+            ordered.add(v);
+        }
+        if (ordered.isEmpty()) {
+            for (com.scanpro.smartyt.core.VideoItem v : candidates) {
+                if (v == null || v.videoId == null || v.videoId.isEmpty() || v.isLive) continue;
+                if (!v.videoId.equals(curId)) ordered.add(v);
+            }
+        }
+        if (ordered.isEmpty()) {
+            isAutoResolvingNext = false;
+            Log.w("PlayerService", "Autoplay: tidak ada kandidat related untuk " + curId);
+            return;
+        }
+
+        final int prefQ = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(this);
+        final int targetMaxH = (currentMaxHeight == -1 || prefQ == -1) ? 360
+                : (currentMaxHeight > 0 ? currentMaxHeight : (prefQ > 0 ? prefQ : 1080));
+
+        new Thread(() -> {
+            int tries = Math.min(4, ordered.size());
+            for (int i = 0; i < tries; i++) {
+                if (playbackGeneration != gen) return;
+                final com.scanpro.smartyt.core.VideoItem cand = ordered.get(i);
+                try {
+                    final com.scanpro.smartyt.core.VisionOsResolver.VisionOsStream vos =
+                            com.scanpro.smartyt.core.VisionOsResolver.resolve(cand.videoId, targetMaxH);
+                    if (vos != null && !vos.videoUrl.isEmpty()) {
+                        final String title = (vos.title != null && !vos.title.isEmpty()) ? vos.title : cand.title;
+                        final String author = (vos.author != null && !vos.author.isEmpty()) ? vos.author : cand.author;
+                        final String avatar = cand.channelAvatarUrl != null ? cand.channelAvatarUrl : "";
+                        mainHandler.post(() -> {
+                            if (playbackGeneration != gen || player == null
+                                    || !com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(PlayerService.this)) {
+                                isAutoResolvingNext = false;
+                                return;
+                            }
+                            isAutoResolvingNext = false;
+                            Log.i("PlayerService", "Autoplay -> " + vos.videoId + " (" + title + ")");
+                            android.widget.Toast.makeText(getApplicationContext(),
+                                    "Autoplay: " + title, android.widget.Toast.LENGTH_SHORT).show();
+                            playStream(vos.videoUrl, vos.audioUrl, vos.hlsManifestUrl,
+                                    title, author, avatar, vos.videoId, vos.isLive, cand.isShort);
+                        });
+                        return;
+                    }
+                } catch (Exception e) {
+                    Log.w("PlayerService", "Autoplay gagal resolve " + cand.videoId + ": " + e.getMessage());
+                }
+            }
+            mainHandler.post(() -> isAutoResolvingNext = false);
+        }, "smartyt-autoplay").start();
     }
 
     public int getCurrentMaxHeight() {
@@ -463,6 +666,7 @@ public class PlayerService extends Service {
                 : PendingIntent.FLAG_UPDATE_CURRENT;
 
         Intent openIntent = new Intent(this, PlayerActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         PendingIntent contentPi = PendingIntent.getActivity(this, 0, openIntent, piFlags);
 
         PendingIntent prevPi = serviceActionPi(ACTION_PREV, 1, piFlags);
@@ -533,12 +737,16 @@ public class PlayerService extends Service {
 
     @Override
     public IBinder onBind(Intent intent) {
+        activeInstance = this;
         return binder;
     }
 
     @Override
     public void onDestroy() {
         listener = null;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

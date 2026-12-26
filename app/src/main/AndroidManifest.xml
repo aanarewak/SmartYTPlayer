@@ -13,6 +13,8 @@
     <application
         android:name="androidx.multidex.MultiDexApplication"
         android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="SmartYT Lite"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.NoActionBar"
@@ -30,12 +32,16 @@
         </activity>
 
         <activity
+            android:name=".ChannelActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <activity
             android:name=".player.PlayerActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
-            android:resizeableActivity="true"
-            android:screenOrientation="sensorLandscape" />
+            android:resizeableActivity="true" />
 
         <service
             android:name=".player.PlayerService"

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Glass disc lembut -->
+    <path
+        android:fillColor="#28FFFFFF"
+        android:strokeColor="#48FFFFFF"
+        android:strokeWidth="1.2"
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z" />
+    <!-- Bayangan play -->
+    <path
+        android:fillColor="#4D3C000E"
+        android:pathData="M47.0,39.7 L68.5,53.6 C71.8,55.7 71.8,57.3 68.5,59.4 L47.0,73.3 C43.2,75.7 42.0,74.6 42.0,70.0 L42.0,43.0 C42.0,38.4 43.2,37.3 47.0,39.7 Z" />
+    <!-- Segitiga play putih membulat -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47.0,37.2 L68.5,51.1 C71.8,53.2 71.8,54.8 68.5,56.9 L47.0,70.8 C43.2,73.2 42.0,72.1 42.0,67.5 L42.0,40.5 C42.0,35.9 43.2,34.8 47.0,37.2 Z" />
+</vector>

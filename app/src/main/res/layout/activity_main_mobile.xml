@@ -5,63 +5,226 @@
     android:background="#0F0F0F"
     android:orientation="vertical">
 
+    <!-- Header YouTube Dark -->
     <LinearLayout
+        android:id="@+id/header_default"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="#161616"
+        android:layout_height="52dp"
+        android:background="#0F0F0F"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingLeft="10dp"
-        android:paddingTop="8dp"
-        android:paddingRight="10dp"
-        android:paddingBottom="8dp">
+        android:paddingLeft="14dp"
+        android:paddingRight="6dp">
+
+        <ImageView
+            android:id="@+id/iv_brand_icon"
+            android:layout_width="30dp"
+            android:layout_height="21dp"
+            android:contentDescription="SmartYT"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_yt_logo_mark" />
 
         <TextView
             android:id="@+id/tv_brand"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginLeft="7dp"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="-0.03"
             android:text="SmartYT"
-            android:textColor="#E53935"
-            android:textSize="16sp"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="2dp"
+            android:layout_marginBottom="8dp"
+            android:text="ID"
+            android:textColor="#AAAAAA"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <ImageView
+            android:id="@+id/btn_search_open"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="Cari"
+            android:focusable="true"
+            android:padding="10dp"
+            android:src="@drawable/ic_yt_search" />
+
+        <ImageView
+            android:id="@+id/btn_top_settings"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="Setelan"
+            android:focusable="true"
+            android:padding="10dp"
+            android:src="@drawable/ic_yt_settings" />
+    </LinearLayout>
+
+    <!-- Header Mode Cari -->
+    <LinearLayout
+        android:id="@+id/search_bar_container"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:background="#0F0F0F"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="4dp"
+        android:paddingRight="8dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/btn_search_close"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="Tutup cari"
+            android:focusable="true"
+            android:padding="10dp"
+            android:src="@drawable/ic_yt_back" />
 
         <EditText
             android:id="@+id/et_search"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="8dp"
-            android:layout_marginRight="6dp"
+            android:layout_height="38dp"
+            android:layout_marginLeft="2dp"
+            android:layout_marginRight="4dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_input"
-            android:hint="Cari atau paste link YT"
+            android:background="@drawable/bg_search_pill_yt"
+            android:hint="Telusuri YouTube"
             android:imeOptions="actionSearch"
             android:inputType="text"
-            android:paddingLeft="10dp"
-            android:paddingTop="7dp"
-            android:paddingRight="10dp"
-            android:paddingBottom="7dp"
+            android:paddingLeft="16dp"
+            android:paddingRight="16dp"
             android:singleLine="true"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#888888"
-            android:textSize="13sp" />
+            android:textColor="#F1F1F1"
+            android:textColorHint="#8E8E8E"
+            android:textSize="14.5sp" />
 
-        <TextView
+        <ImageView
             android:id="@+id/btn_go"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_btn_focus"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
+            android:contentDescription="Cari"
             android:focusable="true"
-            android:paddingLeft="12dp"
-            android:paddingTop="7dp"
-            android:paddingRight="12dp"
-            android:paddingBottom="7dp"
-            android:text="Cari"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:padding="10dp"
+            android:src="@drawable/ic_yt_search" />
     </LinearLayout>
 
+    <!-- Chip Filter Kategori Ala YouTube (8dp radius) -->
+    <HorizontalScrollView
+        android:id="@+id/chip_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#0F0F0F"
+        android:clipToPadding="false"
+        android:paddingLeft="12dp"
+        android:paddingTop="4dp"
+        android:paddingRight="12dp"
+        android:paddingBottom="10dp"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/chip_container"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
+    <!-- Header Khusus Tab Riwayat -->
+    <LinearLayout
+        android:id="@+id/history_header"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="#0F0F0F"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="14dp"
+        android:paddingRight="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tab_sub_history"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_chip_yt"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="Riwayat"
+            android:textColor="#FFFFFF"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tab_sub_playlist"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginLeft="8dp"
+            android:background="@drawable/bg_chip_yt"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="Playlist"
+            android:textColor="#B0B0B0"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <LinearLayout
+            android:id="@+id/btn_clear_history"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:background="@drawable/bg_chip_yt"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="10dp"
+            android:paddingRight="12dp">
+
+            <ImageView
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="Hapus"
+                android:src="@drawable/ic_yt_trash" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="6dp"
+                android:text="Hapus semua"
+                android:textColor="#F1F1F1"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Konten Utama -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -72,13 +235,12 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
-            android:paddingTop="4dp"
-            android:paddingBottom="6dp" />
+            android:paddingBottom="10dp" />
 
         <ProgressBar
             android:id="@+id/progress_feed"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
             android:layout_gravity="center"
             android:visibility="gone" />
 
@@ -89,7 +251,7 @@
             android:layout_gravity="center"
             android:gravity="center"
             android:orientation="vertical"
-            android:padding="20dp"
+            android:padding="24dp"
             android:visibility="gone">
 
             <TextView
@@ -98,21 +260,21 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:text="Tidak ada data"
-                android:textColor="#CCCCCC"
+                android:textColor="#BBBBBB"
                 android:textSize="14sp" />
 
             <TextView
                 android:id="@+id/btn_retry"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_btn_focus"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_chip_yt"
                 android:clickable="true"
                 android:focusable="true"
-                android:paddingLeft="16dp"
-                android:paddingTop="8dp"
-                android:paddingRight="16dp"
-                android:paddingBottom="8dp"
+                android:paddingLeft="20dp"
+                android:paddingTop="9dp"
+                android:paddingRight="20dp"
+                android:paddingBottom="9dp"
                 android:text="Coba Lagi"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
@@ -120,91 +282,231 @@
         </LinearLayout>
     </FrameLayout>
 
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="#262626" />
-
+    <!-- Floating Mini-Player Ala YouTube -->
     <LinearLayout
+        android:id="@+id/mini_player"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#161616"
-        android:orientation="horizontal"
-        android:paddingLeft="4dp"
-        android:paddingTop="6dp"
-        android:paddingRight="4dp"
-        android:paddingBottom="6dp">
+        android:background="#212121"
+        android:clickable="true"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:visibility="gone">
 
-        <TextView
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingRight="2dp">
+
+            <ImageView
+                android:id="@+id/mini_thumb"
+                android:layout_width="102dp"
+                android:layout_height="56dp"
+                android:background="#121212"
+                android:contentDescription="Mini player"
+                android:scaleType="centerCrop" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:layout_marginRight="4dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/mini_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:textColor="#F1F1F1"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/mini_author"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#AAAAAA"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
+
+            <ImageView
+                android:id="@+id/mini_btn_play"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Play atau Pause"
+                android:focusable="true"
+                android:padding="11dp" />
+
+            <ImageView
+                android:id="@+id/mini_btn_close"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Tutup player"
+                android:focusable="true"
+                android:padding="12dp" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/mini_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:max="1000"
+            android:progress="0"
+            android:progressDrawable="@drawable/bg_mini_progress" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="0.5dp"
+        android:background="#282828" />
+
+    <!-- Bottom Navigation Bar Ala YouTube (Beranda / Shorts / Live / Riwayat) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="#0F0F0F"
+        android:orientation="horizontal">
+
+        <LinearLayout
             android:id="@+id/nav_home"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="2dp"
-            android:layout_marginRight="2dp"
+            android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/bg_nav_item"
+            android:background="?attr/selectableItemBackground"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp"
-            android:text="Home"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
 
-        <TextView
+            <ImageView
+                android:id="@+id/nav_home_icon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:contentDescription="Beranda"
+                android:src="@drawable/ic_yt_home_filled" />
+
+            <TextView
+                android:id="@+id/nav_home_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Beranda"
+                android:textColor="#FFFFFF"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/nav_shorts"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="2dp"
-            android:layout_marginRight="2dp"
+            android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/bg_nav_item"
+            android:background="?attr/selectableItemBackground"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp"
-            android:text="Shorts"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
 
-        <TextView
+            <ImageView
+                android:id="@+id/nav_shorts_icon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:contentDescription="Shorts"
+                android:src="@drawable/ic_yt_shorts_outline" />
+
+            <TextView
+                android:id="@+id/nav_shorts_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Shorts"
+                android:textColor="#B0B0B0"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/nav_live"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="2dp"
-            android:layout_marginRight="2dp"
+            android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/bg_nav_item"
+            android:background="?attr/selectableItemBackground"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp"
-            android:text="Live"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
 
-        <TextView
+            <ImageView
+                android:id="@+id/nav_live_icon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:contentDescription="Live"
+                android:src="@drawable/ic_yt_live_outline" />
+
+            <TextView
+                android:id="@+id/nav_live_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Live"
+                android:textColor="#B0B0B0"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/nav_history"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/nav_history_icon"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:contentDescription="Riwayat"
+                android:src="@drawable/ic_yt_history_outline" />
+
+            <TextView
+                android:id="@+id/nav_history_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Riwayat"
+                android:textColor="#B0B0B0"
+                android:textSize="10.5sp" />
+        </LinearLayout>
+
+        <!-- Kompatibilitas view binding lama (Setelan kini ada di ikon gear kanan atas) -->
+        <LinearLayout
             android:id="@+id/nav_settings"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="2dp"
-            android:layout_marginRight="2dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_nav_item"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp"
-            android:text="Setelan"
-            android:textColor="#FFFFFF"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:layout_height="0dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+            <ImageView
+                android:id="@+id/nav_settings_icon"
+                android:layout_width="0dp"
+                android:layout_height="0dp" />
+            <TextView
+                android:id="@+id/nav_settings_text"
+                android:layout_width="0dp"
+                android:layout_height="0dp" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

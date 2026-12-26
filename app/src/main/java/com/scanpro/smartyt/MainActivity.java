@@ -2,19 +2,27 @@ package com.scanpro.smartyt;
 
 import android.Manifest;
 import android.app.UiModeManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -26,17 +34,25 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.PagerSnapHelper;
 import androidx.recyclerview.widget.RecyclerView;
+import com.bumptech.glide.Glide;
+import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.scanpro.smartyt.core.FeedCache;
+import com.scanpro.smartyt.core.HistoryHelper;
+import com.scanpro.smartyt.core.PlayHandoff;
 import com.scanpro.smartyt.core.InnerTubeExtractor;
 import com.scanpro.smartyt.core.ResolvedStream;
 import com.scanpro.smartyt.core.VideoItem;
 import com.scanpro.smartyt.player.PlayerActivity;
+import com.scanpro.smartyt.player.PlayerService;
+import com.scanpro.smartyt.ui.UiIconDrawable;
 import com.scanpro.smartyt.ui.VideoAdapter;
 import com.scanpro.smartyt.updater.ModuleUpdater;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity implements PlayerService.PlaybackListener {
     private static final String PREFS_NAME = "smartyt_prefs";
     private static final String KEY_UI_MODE = "ui_mode_override";
     private static final String KEY_UPDATE_URL = "update_manifest_url";
@@ -47,9 +63,21 @@ public class MainActivity extends AppCompatActivity {
     private static final int TAB_SHORTS = 1;
     private static final int TAB_LIVE = 2;
     private static final int TAB_SEARCH = 3;
+    private static final int TAB_HISTORY = 4;
+
+    private static final String[] CHIP_LABELS = {
+            "Semua", "Musik", "Berita", "Gaming", "Teknologi", "Live", "Podcast", "Olahraga"
+    };
+    private static final String[] CHIP_QUERIES = {
+            "", "musik indonesia terbaru", "berita indonesia hari ini",
+            "gaming indonesia", "review teknologi indonesia", "__LIVE__",
+            "podcast indonesia", "olahraga indonesia terbaru"
+    };
 
     private boolean isTvDevice = false;
     private int currentTab = TAB_HOME;
+    private String lastClickedChannelId = "";
+    private int selectedChip = 0;
     private String lastQuery = "";
     private volatile int requestToken = 0;
     private volatile boolean isResolving = false;
@@ -63,12 +91,87 @@ public class MainActivity extends AppCompatActivity {
 
     private EditText etSearch;
     private RecyclerView rvVideos;
+    private View tvSearchSections;
+    private View tvSearchChipsBar;
+    private TextView tvSearchChipVideos;
+    private TextView tvSearchChipShorts;
+    private TextView tvSearchChipLive;
+    private TextView tvSearchHdrVideos;
+    private TextView tvSearchHdrShorts;
+    private TextView tvSearchHdrLive;
+    private RecyclerView rvSearchVideos;
+    private RecyclerView rvSearchShorts;
+    private RecyclerView rvSearchLive;
+    private VideoAdapter tvSearchVideosAdapter;
+    private VideoAdapter tvSearchShortsAdapter;
+    private VideoAdapter tvSearchLiveAdapter;
     private ProgressBar progressFeed;
     private View emptyContainer;
     private TextView tvStatus;
-    private TextView navHome;
-    private TextView navShorts;
-    private TextView navLive;
+    private View navHome;
+    private View navShorts;
+    private View navLive;
+    private View navHistory;
+    private final android.os.Handler miniWatchHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private String miniWatchLastVideoId = "";
+    private final Runnable miniWatchRunnable = new Runnable() {
+        @Override
+        public void run() {
+            syncMiniPlayerFromService();
+            miniWatchHandler.postDelayed(this, 500);
+        }
+    };
+    private View historyHeader;
+    private View btnClearHistory;
+    private ImageView navHistoryIcon;
+    private TextView navHistoryText;
+
+    // Mobile-only views
+    private View headerDefault;
+    private View searchBarContainer;
+    private View chipScroll;
+    private LinearLayout chipContainer;
+    private ImageView navHomeIcon, navShortsIcon, navLiveIcon, navSettingsIcon;
+    private TextView navHomeText, navShortsText, navLiveText, navSettingsText;
+    private View miniPlayer;
+    private ProgressBar miniProgress;
+    private ImageView miniThumb, miniBtnPlay, miniBtnClose;
+    private TextView miniTitle, miniAuthor;
+    private UiIconDrawable miniPlayIcon, miniPauseIcon;
+    private UiIconDrawable homeIcon, homeFilledIcon, shortsIcon, liveIcon, settingsIcon;
+    private String lastMiniVideoId = "";
+
+    private PlayerService playerService;
+    private boolean isServiceBound = false;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable progressTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateMiniPlayerProgress();
+            if (isServiceBound && playerService != null && miniPlayer != null
+                    && miniPlayer.getVisibility() == View.VISIBLE) {
+                uiHandler.postDelayed(this, 1000);
+            }
+        }
+    };
+
+    private final ServiceConnection miniConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder service) {
+            PlayerService.LocalBinder binder = (PlayerService.LocalBinder) service;
+            playerService = binder.getService();
+            isServiceBound = true;
+            playerService.setPlaybackListener(MainActivity.this);
+            refreshMiniPlayer();
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            isServiceBound = false;
+            playerService = null;
+            hideMiniPlayer();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -86,18 +189,60 @@ public class MainActivity extends AppCompatActivity {
 
         bindViews();
         requestNotificationPermissionIfNeeded();
-        loadTab(TAB_HOME);
+        Intent initIntent = getIntent();
+        if (initIntent != null && initIntent.hasExtra("PLAY_VIDEO_ID")) {
+            loadTab(TAB_HOME);
+            handleIncomingChannelQuery(initIntent);
+        } else if (initIntent != null && initIntent.hasExtra("OPEN_SEARCH_QUERY")) {
+            handleIncomingChannelQuery(initIntent);
+        } else {
+            loadTab(TAB_HOME);
+        }
+        if (!isTvDevice) {
+            applyYoutubeMobileIcons();
+        }
 
         if (isTvDevice) {
             navHome.requestFocus();
         }
 
-        // Cek update modul/config diam-diam di background saat aplikasi dibuka
         updater.checkAndUpdateAsync(getUpdateUrl(), (updated, version, message) -> {
             if (isAlive() && updated) {
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        startMiniWatch();
+        if (currentTab == TAB_HISTORY) { loadTab(TAB_HISTORY); }
+        if (!isTvDevice) {
+            try {
+                Intent svc = new Intent(this, PlayerService.class);
+                bindService(svc, miniConnection, 0);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        uiHandler.removeCallbacks(progressTicker);
+        if (isServiceBound) {
+            if (playerService != null) {
+                playerService.removePlaybackListener(this);
+            }
+            try {
+                unbindService(miniConnection);
+            } catch (Exception ignored) {
+            }
+            isServiceBound = false;
+            playerService = null;
+        }
+        stopMiniWatch();
+        super.onPause();
     }
 
     private boolean resolveIsTvMode() {
@@ -123,15 +268,45 @@ public class MainActivity extends AppCompatActivity {
         navLive = findViewById(R.id.nav_live);
 
         adapter = new VideoAdapter(isTvDevice ? VideoAdapter.MODE_TV : VideoAdapter.MODE_MOBILE,
-                (item, position) -> resolveAndPlay(item.videoId, item.isShort));
+                (item, position) -> { lastClickedChannelId = item.channelId; resolveAndPlay(item.videoId, item.isShort, item.title, item.author, item.channelAvatarUrl, item.channelId); });
         rvVideos.setAdapter(adapter);
         rvVideos.setHasFixedSize(false);
+        if (isTvDevice) {
+            bindTvSearchSections();
+        }
 
         findViewById(R.id.btn_go).setOnClickListener(v -> handleSearchOrDirectPlay());
         findViewById(R.id.btn_retry).setOnClickListener(v -> loadTab(currentTab));
-        navHome.setOnClickListener(v -> loadTab(TAB_HOME));
+        navHome.setOnClickListener(v -> {
+            selectedChip = 0;
+            updateChipSelection();
+            loadTab(TAB_HOME);
+        });
         navShorts.setOnClickListener(v -> loadTab(TAB_SHORTS));
         navLive.setOnClickListener(v -> loadTab(TAB_LIVE));
+        navHistory = findViewById(R.id.nav_history);
+        navHistoryIcon = findViewById(R.id.nav_history_icon);
+        navHistoryText = findViewById(R.id.nav_history_text);
+        historyHeader = findViewById(R.id.history_header);
+        btnClearHistory = findViewById(R.id.btn_clear_history);
+        if (navHistory != null) navHistory.setOnClickListener(v -> loadTab(TAB_HISTORY));
+        if (btnClearHistory != null) btnClearHistory.setOnClickListener(v -> confirmClearHistory());
+        View tabSubHistory = findViewById(R.id.tab_sub_history);
+        View tabSubPlaylist = findViewById(R.id.tab_sub_playlist);
+        if (tabSubHistory != null) {
+            tabSubHistory.setOnClickListener(v -> {
+                if (tabSubHistory instanceof TextView) ((TextView) tabSubHistory).setTextColor(0xFFFFFFFF);
+                if (tabSubPlaylist instanceof TextView) ((TextView) tabSubPlaylist).setTextColor(0xFFB0B0B0);
+                loadTab(TAB_HISTORY);
+            });
+        }
+        if (tabSubPlaylist != null) {
+            tabSubPlaylist.setOnClickListener(v -> {
+                if (tabSubHistory instanceof TextView) ((TextView) tabSubHistory).setTextColor(0xFFB0B0B0);
+                if (tabSubPlaylist instanceof TextView) ((TextView) tabSubPlaylist).setTextColor(0xFFFFFFFF);
+                showPlaylistBrowserDialog();
+            });
+        }
         findViewById(R.id.nav_settings).setOnClickListener(v -> showSettingsDialog());
 
         etSearch.setOnEditorActionListener((v, actionId, event) -> {
@@ -147,6 +322,300 @@ public class MainActivity extends AppCompatActivity {
             }
             return false;
         });
+
+        if (!isTvDevice) {
+            bindMobileChrome();
+        }
+    }
+
+    private void bindMobileChrome() {
+        headerDefault = findViewById(R.id.header_default);
+        searchBarContainer = findViewById(R.id.search_bar_container);
+        chipScroll = findViewById(R.id.chip_scroll);
+        chipContainer = findViewById(R.id.chip_container);
+
+        ImageView brandIcon = findViewById(R.id.iv_brand_icon);
+        brandIcon.setImageDrawable(new UiIconDrawable(UiIconDrawable.BRAND_PLAY, 0xFFFFFFFF));
+
+        ImageView btnSearchOpen = findViewById(R.id.btn_search_open);
+        btnSearchOpen.setImageDrawable(new UiIconDrawable(UiIconDrawable.SEARCH, 0xFFF1F1F1));
+        btnSearchOpen.setOnClickListener(v -> openSearchBar());
+
+        ImageView btnTopSettings = findViewById(R.id.btn_top_settings);
+        btnTopSettings.setImageDrawable(new UiIconDrawable(UiIconDrawable.SETTINGS, 0xFFF1F1F1));
+        btnTopSettings.setOnClickListener(v -> showSettingsDialog());
+
+        ImageView btnSearchClose = findViewById(R.id.btn_search_close);
+        btnSearchClose.setImageDrawable(new UiIconDrawable(UiIconDrawable.BACK, 0xFFF1F1F1));
+        btnSearchClose.setOnClickListener(v -> closeSearchBar());
+
+        ImageView btnGo = findViewById(R.id.btn_go);
+        btnGo.setImageDrawable(new UiIconDrawable(UiIconDrawable.SEARCH, 0xFFF1F1F1));
+
+        navHomeIcon = findViewById(R.id.nav_home_icon);
+        navShortsIcon = findViewById(R.id.nav_shorts_icon);
+        navLiveIcon = findViewById(R.id.nav_live_icon);
+        navSettingsIcon = findViewById(R.id.nav_settings_icon);
+        navHomeText = findViewById(R.id.nav_home_text);
+        navShortsText = findViewById(R.id.nav_shorts_text);
+        navLiveText = findViewById(R.id.nav_live_text);
+        navSettingsText = findViewById(R.id.nav_settings_text);
+
+        homeIcon = new UiIconDrawable(UiIconDrawable.HOME, 0xFF9E9E9E);
+        homeFilledIcon = new UiIconDrawable(UiIconDrawable.HOME_FILLED, 0xFFFFFFFF);
+        shortsIcon = new UiIconDrawable(UiIconDrawable.SHORTS, 0xFF9E9E9E);
+        liveIcon = new UiIconDrawable(UiIconDrawable.LIVE, 0xFF9E9E9E);
+        settingsIcon = new UiIconDrawable(UiIconDrawable.SETTINGS, 0xFF9E9E9E);
+        navSettingsIcon.setImageDrawable(settingsIcon);
+
+        miniPlayer = findViewById(R.id.mini_player);
+        miniProgress = findViewById(R.id.mini_progress);
+        miniThumb = findViewById(R.id.mini_thumb);
+        miniTitle = findViewById(R.id.mini_title);
+        miniAuthor = findViewById(R.id.mini_author);
+        miniBtnPlay = findViewById(R.id.mini_btn_play);
+        miniBtnClose = findViewById(R.id.mini_btn_close);
+
+        miniPlayIcon = new UiIconDrawable(UiIconDrawable.PLAY, 0xFFFFFFFF);
+        miniPauseIcon = new UiIconDrawable(UiIconDrawable.PAUSE, 0xFFFFFFFF);
+        miniBtnPlay.setImageDrawable(miniPauseIcon);
+        miniBtnClose.setImageDrawable(new UiIconDrawable(UiIconDrawable.CLOSE, 0xFFCCCCCC));
+
+        miniPlayer.setOnClickListener(v -> {
+            Intent i = new Intent(MainActivity.this, PlayerActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(i);
+        });
+        miniBtnPlay.setOnClickListener(v -> {
+            if (isServiceBound && playerService != null) {
+                playerService.togglePlayPause();
+                updateMiniPlayButton();
+            }
+        });
+        miniBtnClose.setOnClickListener(v -> {
+            if (isServiceBound && playerService != null) {
+                playerService.stopPlayback();
+            }
+            hideMiniPlayer();
+        });
+
+        buildCategoryChips();
+    }
+
+    private void buildCategoryChips() {
+        if (chipContainer == null) return;
+        chipContainer.removeAllViews();
+        int padH = dp(13);
+        int padV = dp(7);
+        int gap = dp(8);
+        for (int i = 0; i < CHIP_LABELS.length; i++) {
+            final int index = i;
+            TextView chip = new TextView(this);
+            chip.setText(CHIP_LABELS[i]);
+            chip.setTextSize(13f);
+            chip.setBackgroundResource(isTvDevice ? R.drawable.bg_chip : R.drawable.bg_chip_yt);
+            chip.setPadding(padH, padV, padH, padV);
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            if (i < CHIP_LABELS.length - 1) lp.rightMargin = gap;
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> {
+                selectedChip = index;
+                updateChipSelection();
+                String q = CHIP_QUERIES[index];
+                if ("__LIVE__".equals(q)) {
+                    loadTab(TAB_LIVE);
+                } else if (q.isEmpty()) {
+                    loadTab(TAB_HOME);
+                } else {
+                    lastQuery = q;
+                    loadTab(TAB_SEARCH);
+                }
+            });
+            chipContainer.addView(chip);
+        }
+        updateChipSelection();
+    }
+
+    private void updateChipSelection() {
+        if (chipContainer == null) return;
+        for (int i = 0; i < chipContainer.getChildCount(); i++) {
+            TextView chip = (TextView) chipContainer.getChildAt(i);
+            boolean active = (i == selectedChip);
+            chip.setSelected(active);
+            chip.setTextColor(active ? 0xFF0F0F0F : 0xFFF1F1F1);
+        }
+    }
+
+    private void openSearchBar() {
+        if (headerDefault == null || searchBarContainer == null) return;
+        headerDefault.setVisibility(View.GONE);
+        searchBarContainer.setVisibility(View.VISIBLE);
+        etSearch.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void closeSearchBar() {
+        if (headerDefault == null || searchBarContainer == null) return;
+        hideKeyboard();
+        searchBarContainer.setVisibility(View.GONE);
+        headerDefault.setVisibility(View.VISIBLE);
+    }
+
+    private void applyYoutubeMobileIcons() {
+        ImageView ivLogo = findViewById(R.id.iv_brand_icon);
+        if (ivLogo != null) {
+            ivLogo.setBackground(null);
+            ivLogo.setPadding(0, 0, 0, 0);
+            ivLogo.setImageResource(R.drawable.ic_yt_logo_mark);
+        }
+        ImageView bSearch = findViewById(R.id.btn_search_open);
+        if (bSearch != null) bSearch.setImageResource(R.drawable.ic_yt_search);
+        ImageView bSet = findViewById(R.id.btn_top_settings);
+        if (bSet != null) bSet.setImageResource(R.drawable.ic_yt_settings);
+        ImageView bClose = findViewById(R.id.btn_search_close);
+        if (bClose != null) bClose.setImageResource(R.drawable.ic_yt_back);
+        ImageView bGo = findViewById(R.id.btn_go);
+        if (bGo != null) bGo.setImageResource(R.drawable.ic_yt_search);
+        if (miniBtnPlay != null) {
+            miniBtnPlay.setOnClickListener(v -> {
+                com.scanpro.smartyt.player.PlayerService svc =
+                        com.scanpro.smartyt.player.PlayerService.getActiveInstance();
+                if (svc != null) {
+                    svc.smartTogglePlayPause();
+                    syncMiniPlayerFromService();
+                }
+            });
+        }
+        if (miniBtnClose != null) {
+            miniBtnClose.setOnClickListener(v -> {
+                com.scanpro.smartyt.player.PlayerService svc =
+                        com.scanpro.smartyt.player.PlayerService.getActiveInstance();
+                if (svc != null) {
+                    svc.stopPlayback();
+                }
+                if (miniPlayer != null) miniPlayer.setVisibility(View.GONE);
+                miniWatchLastVideoId = "";
+            });
+        }
+    }
+
+    private void startMiniWatch() {
+        if (isTvDevice || miniPlayer == null) return;
+        miniWatchHandler.removeCallbacks(miniWatchRunnable);
+        syncMiniPlayerFromService();
+        miniWatchHandler.postDelayed(miniWatchRunnable, 500);
+    }
+
+    private void stopMiniWatch() {
+        miniWatchHandler.removeCallbacks(miniWatchRunnable);
+    }
+
+    private void syncMiniPlayerFromService() {
+        if (isTvDevice || miniPlayer == null || !isAlive()) return;
+        com.scanpro.smartyt.player.PlayerService svc =
+                com.scanpro.smartyt.player.PlayerService.getActiveInstance();
+        if (svc == null || !svc.hasActivePlayback()) {
+            if (miniPlayer.getVisibility() != View.GONE) {
+                miniPlayer.setVisibility(View.GONE);
+            }
+            miniWatchLastVideoId = "";
+            return;
+        }
+        com.scanpro.smartyt.player.PlayerService.QueueItem cur = svc.getCurrentItem();
+        if (cur == null) return;
+        if (miniPlayer.getVisibility() != View.VISIBLE) {
+            miniPlayer.setVisibility(View.VISIBLE);
+        }
+        if (miniTitle != null) miniTitle.setText(cur.title != null ? cur.title : "");
+        if (miniAuthor != null) miniAuthor.setText(cur.author != null ? cur.author : "");
+
+        String vid = cur.videoId != null ? cur.videoId : "";
+        if (miniThumb != null && !vid.isEmpty() && !vid.equals(miniWatchLastVideoId)) {
+            miniWatchLastVideoId = vid;
+            com.bumptech.glide.Glide.with(this)
+                    .load("https://i.ytimg.com/vi/" + vid + "/mqdefault.jpg")
+                    .centerCrop()
+                    .into(miniThumb);
+        }
+
+        com.google.android.exoplayer2.SimpleExoPlayer p = svc.getPlayer();
+        boolean playing = p != null && p.getPlayWhenReady();
+        if (miniBtnPlay != null && miniPlayIcon != null && miniPauseIcon != null) {
+            miniBtnPlay.setImageDrawable(playing ? miniPauseIcon : miniPlayIcon);
+        }
+        if (miniProgress != null) {
+            if (cur.isLive) {
+                miniProgress.setProgress(1000);
+            } else if (p != null && p.getDuration() > 0) {
+                long pos = Math.max(0L, p.getCurrentPosition());
+                int pct = (int) Math.min(1000L, (pos * 1000L) / p.getDuration());
+                miniProgress.setProgress(pct);
+            } else {
+                miniProgress.setProgress(0);
+            }
+        }
+    }
+
+    private void confirmClearHistory() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Hapus riwayat tontonan?")
+                .setMessage("Semua daftar video yang baru diputar dan preferensi algoritma lokal akan dibersihkan.")
+                .setNegativeButton("Batal", null)
+                .setPositiveButton("Hapus", (d, w) -> {
+                    HistoryHelper.clearHistory(MainActivity.this);
+                    Toast.makeText(MainActivity.this, "Riwayat dibersihkan", Toast.LENGTH_SHORT).show();
+                    if (currentTab == TAB_HISTORY) {
+                        loadTab(TAB_HISTORY);
+                    }
+                })
+                .show();
+    }
+
+    private void updateNavVisuals(int tab) {
+        if (!isTvDevice) syncMiniPlayerFromService();
+        navHome.setSelected(tab == TAB_HOME);
+        navShorts.setSelected(tab == TAB_SHORTS);
+        navLive.setSelected(tab == TAB_LIVE);
+        if (navHistory != null) navHistory.setSelected(tab == TAB_HISTORY);
+        if (isTvDevice) return;
+
+        boolean h = tab == TAB_HOME;
+        boolean s = tab == TAB_SHORTS;
+        boolean l = tab == TAB_LIVE;
+        boolean r = tab == TAB_HISTORY;
+
+        navHomeIcon.setImageResource(h ? R.drawable.ic_yt_home_filled : R.drawable.ic_yt_home_outline);
+        navHomeText.setTextColor(h ? 0xFFFFFFFF : 0xFFB0B0B0);
+
+        navShortsIcon.setImageResource(s ? R.drawable.ic_yt_shorts_filled : R.drawable.ic_yt_shorts_outline);
+        navShortsText.setTextColor(s ? 0xFFFFFFFF : 0xFFB0B0B0);
+
+        navLiveIcon.setImageResource(l ? R.drawable.ic_yt_live_filled : R.drawable.ic_yt_live_outline);
+        navLiveText.setTextColor(l ? 0xFFFFFFFF : 0xFFB0B0B0);
+
+        if (navHistoryIcon != null) {
+            navHistoryIcon.setImageResource(r ? R.drawable.ic_yt_history_filled : R.drawable.ic_yt_history_outline);
+        }
+        if (navHistoryText != null) {
+            navHistoryText.setTextColor(r ? 0xFFFFFFFF : 0xFFB0B0B0);
+        }
+        if (navSettingsText != null) {
+            navSettingsText.setTextColor(0xFFB0B0B0);
+        }
+        if (chipScroll != null) {
+            chipScroll.setVisibility((tab == TAB_SHORTS || tab == TAB_HISTORY) ? View.GONE : View.VISIBLE);
+        }
+        if (historyHeader != null) {
+            historyHeader.setVisibility(tab == TAB_HISTORY ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void configureRecyclerForTab(int tab) {
@@ -163,9 +632,12 @@ public class MainActivity extends AppCompatActivity {
         } else {
             snapHelper.attachToRecyclerView(null);
             Configuration cfg = getResources().getConfiguration();
-            boolean wideScreen = cfg.smallestScreenWidthDp >= 600
+            boolean wideTablet = cfg.screenWidthDp >= 900;
+            boolean mediumWide = cfg.smallestScreenWidthDp >= 600
                     || cfg.orientation == Configuration.ORIENTATION_LANDSCAPE;
-            if (wideScreen) {
+            if (wideTablet) {
+                rvVideos.setLayoutManager(new GridLayoutManager(this, 3));
+            } else if (mediumWide) {
                 rvVideos.setLayoutManager(new GridLayoutManager(this, 2));
             } else {
                 rvVideos.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false));
@@ -176,17 +648,33 @@ public class MainActivity extends AppCompatActivity {
 
     private void loadTab(final int tab) {
         currentTab = tab;
-        navHome.setSelected(tab == TAB_HOME);
-        navShorts.setSelected(tab == TAB_SHORTS);
-        navLive.setSelected(tab == TAB_LIVE);
-
+        updateNavVisuals(tab);
         configureRecyclerForTab(tab);
+
         progressFeed.setVisibility(View.VISIBLE);
         emptyContainer.setVisibility(View.GONE);
         adapter.setItems(null);
+        if (isTvDevice && tvSearchSections != null) {
+            tvSearchSections.setVisibility(View.GONE);
+            rvVideos.setVisibility(tab == TAB_SEARCH ? View.GONE : View.VISIBLE);
+        }
 
         final int token = ++requestToken;
         final String querySnapshot = lastQuery;
+        final int chipSnapshot = selectedChip;
+
+        if (tab == TAB_HISTORY) {
+            progressFeed.setVisibility(View.GONE);
+            List<VideoItem> recent = HistoryHelper.getRecentVideos(MainActivity.this, 40);
+            if (recent.isEmpty()) {
+                showEmpty("Belum ada riwayat tontonan.");
+            } else {
+                emptyContainer.setVisibility(View.GONE);
+                adapter.setItems(recent);
+                rvVideos.scrollToPosition(0);
+            }
+            return;
+        }
 
         executor.execute(() -> {
             try {
@@ -198,7 +686,22 @@ public class MainActivity extends AppCompatActivity {
                 } else if (tab == TAB_SEARCH) {
                     result = extractor.search(querySnapshot, false, false);
                 } else {
-                    result = extractor.fetchHomeFeed();
+                    List<VideoItem> baseHome = extractor.fetchHomeFeed();
+                    if (chipSnapshot == 0 && HistoryHelper.hasHistory(MainActivity.this)) {
+                        List<VideoItem> combined = new java.util.ArrayList<>();
+                        List<String> seeds = HistoryHelper.getRecommendationSeedQueries(MainActivity.this, 2);
+                        for (String sq : seeds) {
+                            try {
+                                List<VideoItem> seedItems = extractor.search(sq, false, false);
+                                if (seedItems != null) combined.addAll(seedItems);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        if (baseHome != null) combined.addAll(baseHome);
+                        result = combined;
+                    } else {
+                        result = baseHome;
+                    }
                 }
 
                 runOnUiThread(() -> {
@@ -208,8 +711,18 @@ public class MainActivity extends AppCompatActivity {
                         showEmpty("Tidak ada video ditemukan.");
                     } else {
                         emptyContainer.setVisibility(View.GONE);
-                        adapter.setItems(result);
-                        rvVideos.scrollToPosition(0);
+                        List<VideoItem> rankedResult = (tab == TAB_HOME && chipSnapshot == 0)
+                                ? HistoryHelper.rankHomeRecommendations(MainActivity.this, result)
+                                : HistoryHelper.dedupeAndRank(MainActivity.this, result, false);
+                        FeedCache.setItems(rankedResult);
+                        if (isTvDevice && tab == TAB_SEARCH && tvSearchSections != null) {
+                            renderTvSearchSections(rankedResult);
+                        } else {
+                            if (tvSearchSections != null) tvSearchSections.setVisibility(View.GONE);
+                            rvVideos.setVisibility(View.VISIBLE);
+                            adapter.setItems(rankedResult);
+                            rvVideos.scrollToPosition(0);
+                        }
                     }
                 });
             } catch (final Exception e) {
@@ -237,14 +750,20 @@ public class MainActivity extends AppCompatActivity {
         }
         String directId = InnerTubeExtractor.extractVideoId(input);
         if (!directId.isEmpty()) {
-            resolveAndPlay(directId, input.contains("/shorts/"));
+            resolveAndPlay(directId, input.contains("/shorts/"), "", "", "");
         } else {
             lastQuery = input;
+            selectedChip = -1;
+            updateChipSelection();
             loadTab(TAB_SEARCH);
         }
     }
 
-    private void resolveAndPlay(final String videoId, final boolean isShortHint) {
+    private void resolveAndPlay(final String videoId, final boolean isShortHint, final String fallbackTitle, final String fallbackAuthor, final String fallbackAvatar) {
+        resolveAndPlay(videoId, isShortHint, fallbackTitle, fallbackAuthor, fallbackAvatar, lastClickedChannelId);
+    }
+
+    private void resolveAndPlay(final String videoId, final boolean isShortHint, final String fallbackTitle, final String fallbackAuthor, final String fallbackAvatar, final String channelIdHint) {
         if (isResolving) {
             Toast.makeText(this, "Sedang memuat video sebelumnya...", Toast.LENGTH_SHORT).show();
             return;
@@ -255,20 +774,39 @@ public class MainActivity extends AppCompatActivity {
 
         executor.execute(() -> {
             try {
-                final ResolvedStream stream = extractor.resolveStream(videoId, isShortHint);
+                int prefQ = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(this);
+                int maxH = prefQ == -1 ? 360 : (prefQ <= 0 ? 1080 : prefQ);
+                final ResolvedStream stream = extractor.resolveStream(videoId, isShortHint, maxH);
                 runOnUiThread(() -> {
                     isResolving = false;
                     if (!isAlive()) return;
                     progressFeed.setVisibility(View.GONE);
 
+                    String title = (stream.title != null && !stream.title.isEmpty()) ? stream.title : fallbackTitle;
+                    String author = (stream.author != null && !stream.author.isEmpty()) ? stream.author : fallbackAuthor;
+                    String avatar = fallbackAvatar != null ? fallbackAvatar : "";
+                    String chId = (channelIdHint != null && !channelIdHint.isEmpty()) ? channelIdHint : "";
+
+                    long seq = PlayHandoff.put(
+                            stream.videoId, stream.videoUrl, stream.audioUrl, stream.fallbackMuxedUrl,
+                            title, author, avatar, chId, stream.isLive, stream.isShort
+                    );
+
                     Intent i = new Intent(MainActivity.this, PlayerActivity.class);
+                    i.setAction("com.scanpro.smartyt.PLAY_" + seq);
+                    i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    i.putExtra("HANDOFF_SEQ", seq);
                     i.putExtra("STREAM_URL", stream.videoUrl);
                     i.putExtra("AUDIO_URL", stream.audioUrl);
-                    i.putExtra("STREAM_TITLE", stream.title);
-                    i.putExtra("STREAM_AUTHOR", stream.author);
+                    i.putExtra("FALLBACK_MUXED_URL", stream.fallbackMuxedUrl);
+                    i.putExtra("STREAM_AVATAR", avatar);
+                    i.putExtra("STREAM_CHANNEL_ID", chId);
+                    i.putExtra("STREAM_TITLE", title);
+                    i.putExtra("STREAM_AUTHOR", author);
                     i.putExtra("VIDEO_ID", stream.videoId);
                     i.putExtra("IS_LIVE", stream.isLive);
                     i.putExtra("IS_SHORT", stream.isShort);
+                    android.util.Log.i("SmartYTFlow", "MA.launch seq=" + seq + " id=" + stream.videoId + " title=" + title + " src=" + stream.source);
                     startActivity(i);
                 });
             } catch (final Exception e) {
@@ -283,14 +821,81 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void refreshMiniPlayer() {
+        if (isTvDevice || miniPlayer == null) return;
+        if (!isServiceBound || playerService == null) {
+            hideMiniPlayer();
+            return;
+        }
+        PlayerService.QueueItem item = playerService.getCurrentItem();
+        if (item == null || item.videoUrl == null || item.videoUrl.isEmpty()) {
+            hideMiniPlayer();
+            return;
+        }
+        miniPlayer.setVisibility(View.VISIBLE);
+        miniTitle.setText(item.title != null && !item.title.isEmpty() ? item.title : "SmartYT Lite");
+        miniAuthor.setText(item.isLive ? "LIVE" : (item.author != null ? item.author : "YouTube"));
+
+        if (item.videoId != null && !item.videoId.isEmpty() && !item.videoId.equals(lastMiniVideoId)) {
+            lastMiniVideoId = item.videoId;
+            Glide.with(this)
+                    .load("https://i.ytimg.com/vi/" + item.videoId + "/mqdefault.jpg")
+                    .placeholder(new ColorDrawable(0xFF181818))
+                    .error(new ColorDrawable(0xFF181818))
+                    .centerCrop()
+                    .into(miniThumb);
+        }
+        updateMiniPlayButton();
+        updateMiniPlayerProgress();
+        uiHandler.removeCallbacks(progressTicker);
+        uiHandler.postDelayed(progressTicker, 1000);
+    }
+
+    private void updateMiniPlayButton() {
+        if (miniBtnPlay == null || playerService == null || playerService.getPlayer() == null) return;
+        boolean playing = playerService.getPlayer().getPlayWhenReady();
+        miniBtnPlay.setImageDrawable(playing ? miniPauseIcon : miniPlayIcon);
+    }
+
+    private void updateMiniPlayerProgress() {
+        if (miniProgress == null || !isServiceBound || playerService == null) return;
+        SimpleExoPlayer p = playerService.getPlayer();
+        PlayerService.QueueItem item = playerService.getCurrentItem();
+        if (p == null || item == null) return;
+        if (item.isLive) {
+            miniProgress.setProgress(1000);
+            return;
+        }
+        long dur = p.getDuration();
+        long pos = p.getCurrentPosition();
+        if (dur > 0 && dur != C.TIME_UNSET) {
+            int val = (int) Math.min(1000, Math.max(0, (pos * 1000L) / dur));
+            miniProgress.setProgress(val);
+        } else {
+            miniProgress.setProgress(0);
+        }
+    }
+
+    private void hideMiniPlayer() {
+        uiHandler.removeCallbacks(progressTicker);
+        if (miniPlayer != null) {
+            miniPlayer.setVisibility(View.GONE);
+        }
+        lastMiniVideoId = "";
+    }
+
     private void showSettingsDialog() {
         String title = "Setelan (DEX v" + updater.getInstalledModuleVersion()
-                + " | Cfg v" + updater.getInstalledConfigVersion() + ")";
+                + " | Cfg v" + Math.max(updater.getInstalledConfigVersion(), InnerTubeExtractor.BUILTIN_CONFIG_VERSION) + ")";
+        boolean autoplayOn = com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(this);
+        int defQ = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(this);
         String[] options = {
                 "Cek Update Modul Sekarang",
                 "Ubah URL Manifest Update",
                 "Mode Tampilan: " + getModeOverrideLabel(),
-                "Putar Link / ID YouTube"
+                "Putar Link / ID YouTube",
+                "Autoplay Berikutnya: " + (autoplayOn ? "ON" : "OFF"),
+                "Kualitas Default: " + com.scanpro.smartyt.core.AppPrefs.qualityLabel(defQ)
         };
         new AlertDialog.Builder(this)
                 .setTitle(title)
@@ -308,9 +913,241 @@ public class MainActivity extends AppCompatActivity {
                         showModeOverrideDialog();
                     } else if (which == 3) {
                         showDirectUrlDialog();
+                    } else if (which == 4) {
+                        boolean nextVal = !com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(this);
+                        com.scanpro.smartyt.core.AppPrefs.setAutoplayEnabled(this, nextVal);
+                        Toast.makeText(this, "Autoplay: " + (nextVal ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
+                    } else if (which == 5) {
+                        final String[] qLabels = {"Auto (Terbaik <=1080p)", "1080p", "720p", "480p", "360p", "Audio saja"};
+                        final int[] qValues = {0, 1080, 720, 480, 360, -1};
+                        new AlertDialog.Builder(this)
+                                .setTitle("Pilih Kualitas Default")
+                                .setItems(qLabels, (d2, w2) -> {
+                                    com.scanpro.smartyt.core.AppPrefs.setDefaultQuality(this, qValues[w2]);
+                                    Toast.makeText(this, "Default: " + qLabels[w2], Toast.LENGTH_SHORT).show();
+                                })
+                                .show();
                     }
                 })
                 .show();
+    }
+
+    private void showPlaylistBrowserDialog() {
+        java.util.List<com.scanpro.smartyt.core.PlaylistHelper.PlaylistInfo> pls =
+                com.scanpro.smartyt.core.PlaylistHelper.getPlaylists(this);
+        String[] labels = new String[pls.size() + 1];
+        labels[0] = "+ Buat Playlist Baru";
+        for (int i = 0; i < pls.size(); i++) {
+            labels[i + 1] = pls.get(i).name + " (" + pls.get(i).count + " video)";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Playlist Lokal")
+                .setItems(labels, (d, which) -> {
+                    if (which == 0) {
+                        final EditText input = new EditText(this);
+                        input.setSingleLine(true);
+                        input.setHint("Nama playlist");
+                        new AlertDialog.Builder(this)
+                                .setTitle("Buat Playlist Baru")
+                                .setView(input)
+                                .setPositiveButton("Buat", (d2, w2) -> {
+                                    com.scanpro.smartyt.core.PlaylistHelper.createPlaylist(this, input.getText().toString());
+                                    Toast.makeText(this, "Playlist dibuat", Toast.LENGTH_SHORT).show();
+                                    showPlaylistBrowserDialog();
+                                })
+                                .setNegativeButton("Batal", null)
+                                .show();
+                    } else {
+                        com.scanpro.smartyt.core.PlaylistHelper.PlaylistInfo picked = pls.get(which - 1);
+                        java.util.List<VideoItem> pItems = com.scanpro.smartyt.core.PlaylistHelper.getPlaylistItems(this, picked.id);
+                        if (pItems.isEmpty()) {
+                            new AlertDialog.Builder(this)
+                                    .setTitle(picked.name)
+                                    .setMessage("Playlist ini masih kosong. Tambahkan video lewat tombol titik tiga (⋮) di kartu video.")
+                                    .setPositiveButton("Tutup", null)
+                                    .setNegativeButton("Hapus Playlist", (d3, w3) -> {
+                                        com.scanpro.smartyt.core.PlaylistHelper.deletePlaylist(this, picked.id);
+                                        Toast.makeText(this, "Playlist dihapus", Toast.LENGTH_SHORT).show();
+                                    })
+                                    .show();
+                        } else {
+                            emptyContainer.setVisibility(View.GONE);
+                            if (tvSearchSections != null) tvSearchSections.setVisibility(View.GONE);
+                            rvVideos.setVisibility(View.VISIBLE);
+                            adapter.setItems(pItems);
+                            rvVideos.scrollToPosition(0);
+                            Toast.makeText(this, "Menampilkan: " + picked.name, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void bindTvSearchSections() {
+        tvSearchSections = findViewById(R.id.tv_search_sections);
+        if (tvSearchSections == null) return;
+        tvSearchChipsBar = findViewById(R.id.tv_search_chips_bar);
+        tvSearchChipVideos = findViewById(R.id.tv_search_chip_videos);
+        tvSearchChipShorts = findViewById(R.id.tv_search_chip_shorts);
+        tvSearchChipLive = findViewById(R.id.tv_search_chip_live);
+        tvSearchHdrVideos = findViewById(R.id.tv_search_hdr_videos);
+        tvSearchHdrShorts = findViewById(R.id.tv_search_hdr_shorts);
+        tvSearchHdrLive = findViewById(R.id.tv_search_hdr_live);
+        rvSearchVideos = findViewById(R.id.rv_search_videos);
+        rvSearchShorts = findViewById(R.id.rv_search_shorts);
+        rvSearchLive = findViewById(R.id.rv_search_live);
+
+        VideoAdapter.OnItemClickListener playClick = (item, position) -> {
+            lastClickedChannelId = item.channelId;
+            resolveAndPlay(item.videoId, item.isShort, item.title, item.author, item.channelAvatarUrl, item.channelId);
+        };
+
+        tvSearchVideosAdapter = new VideoAdapter(VideoAdapter.MODE_TV_CARD, playClick);
+        rvSearchVideos.setLayoutManager(new androidx.recyclerview.widget.GridLayoutManager(
+                this, 2, androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL, false));
+        androidx.core.view.ViewCompat.setNestedScrollingEnabled(rvSearchVideos, false);
+        rvSearchVideos.setAdapter(tvSearchVideosAdapter);
+
+        tvSearchShortsAdapter = new VideoAdapter(VideoAdapter.MODE_TV_SHORT_CARD, playClick);
+        rvSearchShorts.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(
+                this, androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL, false));
+        androidx.core.view.ViewCompat.setNestedScrollingEnabled(rvSearchShorts, false);
+        rvSearchShorts.setAdapter(tvSearchShortsAdapter);
+
+        tvSearchLiveAdapter = new VideoAdapter(VideoAdapter.MODE_TV_CARD, playClick);
+        rvSearchLive.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(
+                this, androidx.recyclerview.widget.LinearLayoutManager.HORIZONTAL, false));
+        androidx.core.view.ViewCompat.setNestedScrollingEnabled(rvSearchLive, false);
+        rvSearchLive.setAdapter(tvSearchLiveAdapter);
+
+        if (tvSearchChipVideos != null) tvSearchChipVideos.setOnClickListener(v -> jumpToTvSection(tvSearchHdrVideos, rvSearchVideos));
+        if (tvSearchChipShorts != null) tvSearchChipShorts.setOnClickListener(v -> jumpToTvSection(tvSearchHdrShorts, rvSearchShorts));
+        if (tvSearchChipLive != null) tvSearchChipLive.setOnClickListener(v -> jumpToTvSection(tvSearchHdrLive, rvSearchLive));
+    }
+
+    private void renderTvSearchSections(java.util.List<VideoItem> allItems) {
+        java.util.ArrayList<VideoItem> longList = new java.util.ArrayList<>();
+        java.util.ArrayList<VideoItem> shortList = new java.util.ArrayList<>();
+        java.util.ArrayList<VideoItem> liveList = new java.util.ArrayList<>();
+        if (allItems != null) {
+            for (VideoItem item : allItems) {
+                if (item == null) continue;
+                if (item.isLive) {
+                    liveList.add(item);
+                } else if (item.isShort) {
+                    shortList.add(item);
+                } else {
+                    longList.add(item);
+                }
+            }
+        }
+
+        boolean hasLong = !longList.isEmpty();
+        boolean hasShort = !shortList.isEmpty();
+        boolean hasLive = !liveList.isEmpty();
+
+        if (tvSearchChipsBar != null) {
+            tvSearchChipsBar.setVisibility((hasLong || hasShort || hasLive) ? View.VISIBLE : View.GONE);
+        }
+
+        if (tvSearchChipVideos != null) {
+            tvSearchChipVideos.setVisibility(hasLong ? View.VISIBLE : View.GONE);
+            tvSearchChipVideos.setText("Video (" + longList.size() + ")");
+        }
+        if (tvSearchHdrVideos != null) {
+            tvSearchHdrVideos.setVisibility(hasLong ? View.VISIBLE : View.GONE);
+            tvSearchHdrVideos.setText("Video (" + longList.size() + ")");
+        }
+        if (rvSearchVideos != null) {
+            rvSearchVideos.setVisibility(hasLong ? View.VISIBLE : View.GONE);
+            if (hasLong) {
+                int span = longList.size() >= 4 ? 2 : 1;
+                androidx.recyclerview.widget.RecyclerView.LayoutManager lm = rvSearchVideos.getLayoutManager();
+                if (lm instanceof androidx.recyclerview.widget.GridLayoutManager) {
+                    ((androidx.recyclerview.widget.GridLayoutManager) lm).setSpanCount(span);
+                }
+                android.view.ViewGroup.LayoutParams lp = rvSearchVideos.getLayoutParams();
+                if (lp != null) {
+                    float d = getResources().getDisplayMetrics().density;
+                    lp.height = Math.round((span == 2 ? 412f : 208f) * d);
+                    rvSearchVideos.setLayoutParams(lp);
+                }
+                tvSearchVideosAdapter.setItems(longList);
+                rvSearchVideos.scrollToPosition(0);
+            } else {
+                tvSearchVideosAdapter.setItems(null);
+            }
+        }
+
+        if (tvSearchChipShorts != null) {
+            tvSearchChipShorts.setVisibility(hasShort ? View.VISIBLE : View.GONE);
+            tvSearchChipShorts.setText("Shorts (" + shortList.size() + ")");
+        }
+        if (tvSearchHdrShorts != null) {
+            tvSearchHdrShorts.setVisibility(hasShort ? View.VISIBLE : View.GONE);
+            tvSearchHdrShorts.setText("Shorts (" + shortList.size() + ")");
+        }
+        if (rvSearchShorts != null) {
+            rvSearchShorts.setVisibility(hasShort ? View.VISIBLE : View.GONE);
+            tvSearchShortsAdapter.setItems(hasShort ? shortList : null);
+            if (hasShort) rvSearchShorts.scrollToPosition(0);
+        }
+
+        if (tvSearchChipLive != null) {
+            tvSearchChipLive.setVisibility(hasLive ? View.VISIBLE : View.GONE);
+            tvSearchChipLive.setText("Live (" + liveList.size() + ")");
+        }
+        if (tvSearchHdrLive != null) {
+            tvSearchHdrLive.setVisibility(hasLive ? View.VISIBLE : View.GONE);
+            tvSearchHdrLive.setText("Live (" + liveList.size() + ")");
+        }
+        if (rvSearchLive != null) {
+            rvSearchLive.setVisibility(hasLive ? View.VISIBLE : View.GONE);
+            tvSearchLiveAdapter.setItems(hasLive ? liveList : null);
+            if (hasLive) rvSearchLive.scrollToPosition(0);
+        }
+
+        rvVideos.setVisibility(View.GONE);
+        tvSearchSections.setVisibility(View.VISIBLE);
+        if (tvSearchSections instanceof android.widget.ScrollView) {
+            ((android.widget.ScrollView) tvSearchSections).scrollTo(0, 0);
+        }
+
+        if (etSearch != null) {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(etSearch.getWindowToken(), 0);
+            etSearch.clearFocus();
+        }
+        if (hasLong) {
+            focusFirstChild(rvSearchVideos);
+        } else if (hasShort) {
+            focusFirstChild(rvSearchShorts);
+        } else if (hasLive) {
+            focusFirstChild(rvSearchLive);
+        }
+    }
+
+    private void jumpToTvSection(final View header, final RecyclerView rv) {
+        if (tvSearchSections instanceof android.widget.ScrollView && header != null && rv != null) {
+            final android.widget.ScrollView sv = (android.widget.ScrollView) tvSearchSections;
+            sv.post(() -> {
+                sv.smoothScrollTo(0, Math.max(0, header.getTop() - 8));
+                focusFirstChild(rv);
+            });
+        }
+    }
+
+    private void focusFirstChild(final RecyclerView rv) {
+        if (rv == null || rv.getVisibility() != View.VISIBLE) return;
+        rv.scrollToPosition(0);
+        rv.post(() -> {
+            RecyclerView.ViewHolder vh = rv.findViewHolderForAdapterPosition(0);
+            if (vh != null && vh.itemView != null) {
+                vh.itemView.requestFocus();
+            } else if (rv.getChildCount() > 0) {
+                rv.getChildAt(0).requestFocus();
+            }
+        });
     }
 
     private String getModeOverrideLabel() {
@@ -361,12 +1198,9 @@ public class MainActivity extends AppCompatActivity {
                     String val = input.getText().toString().trim();
                     String vid = InnerTubeExtractor.extractVideoId(val);
                     if (!vid.isEmpty()) {
-                        resolveAndPlay(vid, val.contains("/shorts/"));
-                    } else {
-                        Toast.makeText(this, "URL atau ID YouTube tidak valid", Toast.LENGTH_SHORT).show();
+                        resolveAndPlay(vid, val.contains("/shorts/"), "", "", "");
                     }
                 })
-                .setNegativeButton("Batal", null)
                 .show();
     }
 
@@ -395,6 +1229,10 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
     private boolean isAlive() {
         if (isFinishing()) return false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
@@ -404,10 +1242,81 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (!isTvDevice && searchBarContainer != null && searchBarContainer.getVisibility() == View.VISIBLE) {
+            closeSearchBar();
+            return;
+        }
+        if (currentTab != TAB_HOME) {
+            selectedChip = 0;
+            updateChipSelection();
+            loadTab(TAB_HOME);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onMetadataChanged(PlayerService.QueueItem item) {
+        runOnUiThread(this::refreshMiniPlayer);
+    }
+
+    @Override
+    public void onBufferingChanged(boolean isBuffering) {}
+
+    @Override
+    public void onIsPlayingChanged(boolean isPlaying) {
+        runOnUiThread(this::updateMiniPlayButton);
+    }
+
+    @Override
+    public void onPlaybackError(String message) {}
+
+    @Override
+    public void onStopRequested() {
+        runOnUiThread(this::hideMiniPlayer);
+    }
+
+    @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(progressTicker);
         if (executor != null) {
             executor.shutdownNow();
         }
         super.onDestroy();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingChannelQuery(intent);
+    }
+
+    private void handleIncomingChannelQuery(Intent intent) {
+        if (intent == null) return;
+        if (intent.hasExtra("PLAY_VIDEO_ID")) {
+            String vid = intent.getStringExtra("PLAY_VIDEO_ID");
+            boolean isSh = intent.getBooleanExtra("PLAY_IS_SHORT", false);
+            String ttl = intent.getStringExtra("PLAY_TITLE");
+            String auth = intent.getStringExtra("PLAY_AUTHOR");
+            String av = intent.getStringExtra("PLAY_AVATAR");
+            String ch = intent.getStringExtra("PLAY_CHANNEL_ID");
+            intent.removeExtra("PLAY_VIDEO_ID");
+            if (vid != null && !vid.isEmpty()) {
+                lastClickedChannelId = ch != null ? ch : "";
+                resolveAndPlay(vid, isSh, ttl, auth, av, lastClickedChannelId);
+            }
+            return;
+        }
+        if (!intent.hasExtra("OPEN_SEARCH_QUERY")) return;
+        String q = intent.getStringExtra("OPEN_SEARCH_QUERY");
+        if (q != null && !q.trim().isEmpty()) {
+            lastQuery = q.trim();
+            if (etSearch != null) etSearch.setText(lastQuery);
+            selectedChip = -1;
+            updateChipSelection();
+            loadTab(TAB_SEARCH);
+        }
     }
 }
