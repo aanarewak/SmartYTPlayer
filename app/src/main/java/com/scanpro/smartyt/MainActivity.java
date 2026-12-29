@@ -248,6 +248,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        com.scanpro.smartyt.core.TrustedSsl.init(getApplicationContext());
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
 
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);

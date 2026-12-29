@@ -53,3 +53,7 @@
 -dontwarn org.openjsse.**
 -dontwarn org.bouncycastle.**
 -dontwarn com.google.errorprone.annotations.**
+
+-keepclassmembers class com.scanpro.smartyt.core.TrustedSsl$CompositeTrustManager {
+    public java.util.List checkServerTrusted(java.security.cert.X509Certificate[], java.lang.String, java.lang.String);
+}

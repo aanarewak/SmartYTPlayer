@@ -6,7 +6,7 @@
   "app_version_name": "1.0.3",
   "apk_url": "",
   "apk_sha256": "",
-  "app_changelog": "Inline Shorts mobile, perbaikan fokus D-Pad TV, pembersihan mini-player, dan sinkronisasi default engine YT.",
+  "app_changelog": "Perbaikan SSL Root CA GitHub untuk auto-update APK dan engine YT (Android 5-15), inline Shorts mobile, perbaikan D-Pad TV, pembersihan mini-player, dan sinkronisasi default engine YT.",
   "force_update": false,
   "config_version": 4,
   "config": {

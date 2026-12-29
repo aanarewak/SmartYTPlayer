@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/ca_smartyt_01" />
+            <certificates src="@raw/ca_smartyt_02" />
+            <certificates src="@raw/ca_smartyt_03" />
+            <certificates src="@raw/ca_smartyt_04" />
+            <certificates src="@raw/ca_smartyt_05" />
+            <certificates src="@raw/ca_smartyt_06" />
+            <certificates src="@raw/ca_smartyt_07" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
