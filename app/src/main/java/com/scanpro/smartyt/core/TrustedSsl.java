@@ -1,6 +1,7 @@
 package com.scanpro.smartyt.core;
 
 import android.content.Context;
+import android.os.Build;
 import android.util.Log;
 
 import com.scanpro.smartyt.R;
@@ -19,6 +20,7 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -38,17 +40,21 @@ public final class TrustedSsl {
         R.raw.ca_smartyt_04,
         R.raw.ca_smartyt_05,
         R.raw.ca_smartyt_06,
-        R.raw.ca_smartyt_07
+        R.raw.ca_smartyt_07,
+        R.raw.ca_smartyt_08,
+        R.raw.ca_smartyt_09
     };
 
     private static boolean initialized = false;
-    private static SSLSocketFactory socketFactory;
-    private static X509TrustManager trustManager;
+    private static volatile SSLSocketFactory socketFactory;
+    private static volatile X509TrustManager trustManager;
+    private static volatile String status = "not_init";
 
     private TrustedSsl() {}
 
     public static synchronized void init(Context context) {
-        if (initialized || context == null) return;
+        if (initialized && socketFactory != null && trustManager != null) return;
+        if (context == null) return;
         Context appCtx = context.getApplicationContext();
         if (appCtx == null) appCtx = context;
         try {
@@ -86,16 +92,23 @@ public final class TrustedSsl {
             }
 
             X509TrustManager composite = new CompositeTrustManager(sysTm, bunTm);
-            SSLContext sslContext = SSLContext.getInstance("TLS");
+            SSLContext sslContext = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN
+                    && Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1)
+                    ? SSLContext.getInstance("TLSv1.2")
+                    : SSLContext.getInstance("TLS");
             sslContext.init(null, new TrustManager[] { composite }, new SecureRandom());
             SSLSocketFactory factory = new Tls12SocketFactory(sslContext.getSocketFactory());
 
             trustManager = composite;
             socketFactory = factory;
             HttpsURLConnection.setDefaultSSLSocketFactory(factory);
+            HttpClientProvider.resetClient();
+
             initialized = true;
-            Log.i(TAG, "TrustedSsl aktif (" + idx + " CA bundel).");
+            status = idx > 0 ? ("ok:" + idx) : "no_ca";
+            Log.i(TAG, "TrustedSsl aktif (" + status + ").");
         } catch (Exception e) {
+            status = "err:" + e.getClass().getSimpleName();
             Log.e(TAG, "Gagal init TrustedSsl", e);
         }
     }
@@ -106,6 +119,21 @@ public final class TrustedSsl {
 
     public static X509TrustManager getTrustManager() {
         return trustManager;
+    }
+
+    public static String getStatus() {
+        return status;
+    }
+
+    public static String diagIfSsl(String msg) {
+        if (msg == null) return "";
+        String lower = msg.toLowerCase(Locale.US);
+        if (lower.contains("certpath") || lower.contains("trust anchor")
+                || lower.contains("ssl") || lower.contains("certificate")
+                || lower.contains("handshake")) {
+            return " [API=" + Build.VERSION.SDK_INT + " SSL=" + status + "]";
+        }
+        return "";
     }
 
     private static X509TrustManager findX509(TrustManagerFactory tmf) {

@@ -94,7 +94,7 @@ public class ModuleUpdater {
                 notifyResult(listener, anyUpdated, latestVersion, msg);
             } catch (Exception e) {
                 Log.e(TAG, "Gagal cek update modul: " + e.getMessage());
-                notifyResult(listener, false, latestVersion, "Cek update gagal: " + e.getMessage());
+                notifyResult(listener, false, latestVersion, "Cek update gagal: " + e.getMessage() + com.scanpro.smartyt.core.TrustedSsl.diagIfSsl(e.getMessage()));
             }
         }).start();
     }

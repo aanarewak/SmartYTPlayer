@@ -24,6 +24,12 @@ public final class HttpClientProvider {
 
     private HttpClientProvider() {}
 
+    public static void resetClient() {
+        synchronized (HttpClientProvider.class) {
+            instance = null;
+        }
+    }
+
     public static OkHttpClient getClient() {
         if (instance == null) {
             synchronized (HttpClientProvider.class) {
@@ -42,6 +48,21 @@ public final class HttpClientProvider {
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true);
+
+        SSLSocketFactory trustedFactory = TrustedSsl.getSocketFactory();
+        X509TrustManager trustedTm = TrustedSsl.getTrustManager();
+        if (trustedFactory != null && trustedTm != null) {
+            builder.sslSocketFactory(trustedFactory, trustedTm);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN
+                    && Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) {
+                ConnectionSpec cs = new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+                        .tlsVersions(TlsVersion.TLS_1_2)
+                        .build();
+                builder.connectionSpecs(Arrays.asList(
+                        cs, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT));
+            }
+            return builder.build();
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN
                 && Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) {

@@ -136,7 +136,7 @@ public class AppUpdater {
                     if (!autoMode) {
                         String msg = finalErr.isEmpty()
                                 ? "Aplikasi sudah versi terbaru (v" + getCurrentVersionName() + ")"
-                                : "Gagal cek update: " + finalErr;
+                                : "Gagal cek update: " + finalErr + com.scanpro.smartyt.core.TrustedSsl.diagIfSsl(finalErr);
                         Toast.makeText(activity, msg, Toast.LENGTH_LONG).show();
                     }
                     return;
@@ -466,7 +466,7 @@ public class AppUpdater {
                 mainHandler.post(() -> {
                     safeDismiss(dlg);
                     if (isActivityAlive(activity)) {
-                        String msg = wasCancelled ? "Download dibatalkan" : "Gagal update APK: " + err;
+                        String msg = wasCancelled ? "Download dibatalkan" : "Gagal update APK: " + err + com.scanpro.smartyt.core.TrustedSsl.diagIfSsl(err);
                         Toast.makeText(activity, msg, Toast.LENGTH_LONG).show();
                     }
                 });

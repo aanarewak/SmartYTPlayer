@@ -10,6 +10,8 @@
             <certificates src="@raw/ca_smartyt_05" />
             <certificates src="@raw/ca_smartyt_06" />
             <certificates src="@raw/ca_smartyt_07" />
+            <certificates src="@raw/ca_smartyt_08" />
+            <certificates src="@raw/ca_smartyt_09" />
         </trust-anchors>
     </base-config>
 </network-security-config>
