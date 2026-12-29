@@ -249,6 +249,72 @@ public class InnerTubeExtractor {
         }
         return liveItems.isEmpty() ? parsed : liveItems;
     }
+
+    public List<String> fetchSearchSuggestions(String query) throws Exception {
+        List<String> out = new ArrayList<>();
+        if (query == null) return out;
+        String trimmed = query.trim();
+        if (trimmed.isEmpty()) return out;
+        if (!extractVideoId(trimmed).isEmpty()) return out;
+        String lower = trimmed.toLowerCase(java.util.Locale.US);
+        if (lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.contains("youtube.com/") || lower.contains("youtu.be/")) {
+            return out;
+        }
+
+        String encoded = Uri.encode(trimmed);
+        String[] endpoints = new String[] {
+                "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=id&gl=ID&q=" + encoded,
+                "https://clients1.google.com/complete/search?client=firefox&ds=yt&hl=id&gl=ID&q=" + encoded
+        };
+
+        Exception lastErr = null;
+        for (String url : endpoints) {
+            Response resp = null;
+            try {
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("User-Agent", WEB_UA)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7")
+                        .get()
+                        .build();
+                resp = client.newCall(req).execute();
+                if (!resp.isSuccessful() || resp.body() == null) {
+                    throw new IOException("HTTP " + resp.code());
+                }
+                String raw = resp.body().string().trim();
+                int start = raw.indexOf('[');
+                int end = raw.lastIndexOf(']');
+                if (start >= 0 && end > start) {
+                    raw = raw.substring(start, end + 1);
+                }
+                JSONArray root = new JSONArray(raw);
+                JSONArray arr = root.optJSONArray(1);
+                if (arr != null) {
+                    Set<String> seen = new HashSet<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        String s = arr.optString(i, "").trim();
+                        if (!s.isEmpty() && seen.add(s.toLowerCase(java.util.Locale.US))) {
+                            out.add(s);
+                            if (out.size() >= 10) break;
+                        }
+                    }
+                }
+                if (!out.isEmpty()) return out;
+            } catch (Exception e) {
+                lastErr = e;
+                Log.w(TAG, "Suggest gagal (" + url + "): " + e.getMessage());
+            } finally {
+                if (resp != null) resp.close();
+            }
+        }
+        if (out.isEmpty() && lastErr != null) {
+            throw lastErr;
+        }
+        return out;
+    }
+
     public ResolvedStream resolveStream(String videoIdOrUrl, boolean isShortHint) throws Exception {
         return resolveStream(videoIdOrUrl, isShortHint, 1080);
     }

@@ -91,6 +91,14 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
     private PagerSnapHelper snapHelper;
 
     private EditText etSearch;
+    private android.widget.ScrollView suggestScroll;
+    private LinearLayout suggestList;
+    private ExecutorService suggestExecutor;
+    private final android.os.Handler suggestHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.concurrent.atomic.AtomicInteger suggestToken = new java.util.concurrent.atomic.AtomicInteger(0);
+    private Runnable pendingSuggestRunnable;
+    private boolean suppressSuggestOnce = false;
+    private String lastSuggestedQuery = "";
     private RecyclerView rvVideos;
     private View tvSearchSections;
     private View tvSearchChipsBar;
@@ -262,6 +270,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         }
         extractor = new InnerTubeExtractor(this);
         executor = Executors.newFixedThreadPool(2);
+        suggestExecutor = Executors.newSingleThreadExecutor();
         if (!isTvDevice) {
             shortsResolveExecutor = Executors.newFixedThreadPool(2);
         }
@@ -354,7 +363,17 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         if (uiModeManager != null && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION) {
             return true;
         }
-        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+        if ((getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true;
+        }
+        PackageManager pm = getPackageManager();
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            return true;
+        }
+        if (pm.hasSystemFeature("android.hardware.type.television")) {
+            return true;
+        }
+        return !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
     }
 
     private void bindViews() {
@@ -450,6 +469,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         if (!isTvDevice) {
             bindMobileChrome();
         }
+        setupSearchSuggestions();
     }
 
     private void bindMobileChrome() {
@@ -545,6 +565,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
                 } else if (q.isEmpty()) {
                     loadTab(TAB_HOME);
                 } else {
+                    hideSuggestions();
                     lastQuery = q;
                     loadTab(TAB_SEARCH);
                 }
@@ -573,10 +594,15 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         if (imm != null) {
             imm.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT);
         }
+        String cur = etSearch.getText() != null ? etSearch.getText().toString() : "";
+        if (!cur.trim().isEmpty()) {
+            scheduleSuggestions(cur);
+        }
     }
 
     private void closeSearchBar() {
         if (headerDefault == null || searchBarContainer == null) return;
+        hideSuggestions();
         hideKeyboard();
         searchBarContainer.setVisibility(View.GONE);
         headerDefault.setVisibility(View.VISIBLE);
@@ -697,6 +723,9 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
     }
 
     private void updateNavVisuals(int tab) {
+        if (tab != TAB_SEARCH) {
+            hideSuggestions();
+        }
         if (!isTvDevice) {
             if (headerDefault != null) {
                 boolean showSearch = searchBarContainer != null && searchBarContainer.getVisibility() == View.VISIBLE;
@@ -903,6 +932,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
 
     private void handleSearchOrDirectPlay() {
         String input = etSearch.getText() != null ? etSearch.getText().toString().trim() : "";
+        hideSuggestions();
         hideKeyboard();
         if (input.isEmpty()) {
             Toast.makeText(this, "Masukkan kata kunci atau link YouTube", Toast.LENGTH_SHORT).show();
@@ -966,6 +996,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
                     i.putExtra("VIDEO_ID", stream.videoId);
                     i.putExtra("IS_LIVE", stream.isLive);
                     i.putExtra("IS_SHORT", stream.isShort);
+                    i.putExtra("IS_TV_MODE", isTvDevice);
                     android.util.Log.i("SmartYTFlow", "MA.launch seq=" + seq + " id=" + stream.videoId + " title=" + title + " src=" + stream.source);
                     startActivity(i);
                 });
@@ -1280,6 +1311,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
 
         rvVideos.setVisibility(View.GONE);
         tvSearchSections.setVisibility(View.VISIBLE);
+        hideSuggestions();
         if (tvSearchSections instanceof android.widget.ScrollView) {
             ((android.widget.ScrollView) tvSearchSections).scrollTo(0, 0);
         }
@@ -1391,6 +1423,348 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         }
     }
 
+    private static final class MaxHeightScrollView extends android.widget.ScrollView {
+        private final int maxHeightPx;
+
+        MaxHeightScrollView(Context context, int maxHeightPx) {
+            super(context);
+            this.maxHeightPx = maxHeightPx;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int hSpec = View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST);
+            super.onMeasure(widthMeasureSpec, hSpec);
+        }
+    }
+
+    private void setupSearchSuggestions() {
+        if (etSearch == null) return;
+        View anchor = !isTvDevice && searchBarContainer != null
+                ? searchBarContainer
+                : (etSearch.getParent() instanceof View ? (View) etSearch.getParent() : null);
+        if (anchor == null || !(anchor.getParent() instanceof LinearLayout)) return;
+        LinearLayout parent = (LinearLayout) anchor.getParent();
+        if (parent.getOrientation() != LinearLayout.VERTICAL) return;
+
+        int maxH = isTvDevice
+                ? Math.min(dp(300), Math.round(getResources().getDisplayMetrics().heightPixels * 0.46f))
+                : Math.min(dp(280), Math.round(getResources().getDisplayMetrics().heightPixels * 0.36f));
+
+        suggestScroll = new MaxHeightScrollView(this, maxH);
+        suggestScroll.setVisibility(View.GONE);
+        suggestScroll.setFillViewport(false);
+        suggestScroll.setVerticalScrollBarEnabled(true);
+        suggestScroll.setFocusable(false);
+
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xFF181818);
+        if (isTvDevice) {
+            bg.setCornerRadius(dp(8));
+            bg.setStroke(dp(1), 0xFF333333);
+        }
+        suggestScroll.setBackground(bg);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            suggestScroll.setElevation(dp(8));
+        }
+
+        suggestList = new LinearLayout(this);
+        suggestList.setOrientation(LinearLayout.VERTICAL);
+        suggestList.setFocusable(false);
+        suggestScroll.addView(suggestList, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int idx = parent.indexOfChild(anchor);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        if (isTvDevice) {
+            lp.leftMargin = dp(10);
+            lp.rightMargin = dp(10);
+            lp.bottomMargin = dp(6);
+        }
+        parent.addView(suggestScroll, idx + 1, lp);
+
+        etSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                if (suppressSuggestOnce) return;
+                scheduleSuggestions(s != null ? s.toString() : "");
+            }
+        });
+
+        if (isTvDevice) {
+            etSearch.setOnKeyListener((v, keyCode, event) -> {
+                if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
+                        && keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                        && suggestScroll != null
+                        && suggestScroll.getVisibility() == View.VISIBLE
+                        && suggestList != null) {
+                    for (int i = 0; i < suggestList.getChildCount(); i++) {
+                        View child = suggestList.getChildAt(i);
+                        if (child != null && child.isFocusable()) {
+                            child.requestFocus();
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            });
+
+            etSearch.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus && suggestScroll != null && suggestScroll.getVisibility() == View.VISIBLE) {
+                    suggestHandler.post(() -> {
+                        View f = getCurrentFocus();
+                        boolean insideSuggest = false;
+                        if (f != null && suggestScroll != null) {
+                            android.view.ViewParent p = f.getParent();
+                            while (p != null) {
+                                if (p == suggestScroll) {
+                                    insideSuggest = true;
+                                    break;
+                                }
+                                p = p.getParent();
+                            }
+                        }
+                        if (!insideSuggest && f != etSearch) {
+                            hideSuggestions();
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void setSearchTextQuietly(String text) {
+        if (etSearch == null) return;
+        suppressSuggestOnce = true;
+        try {
+            String safe = text != null ? text : "";
+            etSearch.setText(safe);
+            etSearch.setSelection(safe.length());
+        } finally {
+            suppressSuggestOnce = false;
+        }
+    }
+
+    private void scheduleSuggestions(final String rawQuery) {
+        if (suggestScroll == null || suggestList == null || suggestExecutor == null || suggestExecutor.isShutdown()) {
+            return;
+        }
+        if (pendingSuggestRunnable != null) {
+            suggestHandler.removeCallbacks(pendingSuggestRunnable);
+            pendingSuggestRunnable = null;
+        }
+        final String trimmed = rawQuery != null ? rawQuery.trim() : "";
+        if (trimmed.isEmpty() || !InnerTubeExtractor.extractVideoId(trimmed).isEmpty()) {
+            hideSuggestions();
+            return;
+        }
+        String lower = trimmed.toLowerCase(java.util.Locale.US);
+        if (lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.contains("youtube.com/") || lower.contains("youtu.be/")) {
+            hideSuggestions();
+            return;
+        }
+        if (!isTvDevice && (searchBarContainer == null || searchBarContainer.getVisibility() != View.VISIBLE)) {
+            hideSuggestions();
+            return;
+        }
+        if (trimmed.equalsIgnoreCase(lastSuggestedQuery) && suggestList.getChildCount() > 0) {
+            suggestScroll.setVisibility(View.VISIBLE);
+            return;
+        }
+
+        final int token = suggestToken.incrementAndGet();
+        pendingSuggestRunnable = () -> suggestExecutor.execute(() -> {
+            try {
+                final java.util.List<String> items = extractor.fetchSearchSuggestions(trimmed);
+                runOnUiThread(() -> {
+                    if (!isAlive() || token != suggestToken.get()) return;
+                    if (!isTvDevice && (searchBarContainer == null || searchBarContainer.getVisibility() != View.VISIBLE)) {
+                        hideSuggestions();
+                        return;
+                    }
+                    String now = (etSearch != null && etSearch.getText() != null)
+                            ? etSearch.getText().toString().trim() : "";
+                    if (!now.equalsIgnoreCase(trimmed)) return;
+                    if (items == null || items.isEmpty()) {
+                        hideSuggestions();
+                    } else {
+                        lastSuggestedQuery = trimmed;
+                        renderSuggestions(trimmed, items);
+                    }
+                });
+            } catch (Exception e) {
+                android.util.Log.w("SmartYTSuggest", "Suggest error: " + e.getMessage());
+                runOnUiThread(() -> {
+                    if (isAlive() && token == suggestToken.get()) {
+                        hideSuggestions();
+                    }
+                });
+            }
+        });
+        suggestHandler.postDelayed(pendingSuggestRunnable, 260L);
+    }
+
+    private android.graphics.drawable.StateListDrawable makeSuggestRowBg() {
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_pressed}, new android.graphics.drawable.ColorDrawable(0x28FFFFFF));
+        sld.addState(new int[]{android.R.attr.state_focused}, new android.graphics.drawable.ColorDrawable(0x26FFFFFF));
+        sld.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+        return sld;
+    }
+
+    private void renderSuggestions(String query, java.util.List<String> items) {
+        if (suggestScroll == null || suggestList == null) return;
+        suggestList.removeAllViews();
+        int maxCount = Math.min(items.size(), isTvDevice ? 8 : 10);
+        String lowerQ = query != null ? query.trim().toLowerCase(java.util.Locale.US) : "";
+
+        View firstRow = null;
+        View lastRow = null;
+        for (int i = 0; i < maxCount; i++) {
+            final String suggestion = items.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(isTvDevice ? 42 : 46));
+            row.setPadding(dp(12), dp(2), dp(isTvDevice ? 12 : 4), dp(2));
+            row.setClickable(true);
+            row.setFocusable(true);
+            if (isTvDevice) {
+                row.setBackgroundResource(R.drawable.bg_btn_focus);
+            } else {
+                row.setBackground(makeSuggestRowBg());
+            }
+
+            ImageView icon = new ImageView(this);
+            icon.setImageDrawable(new UiIconDrawable(UiIconDrawable.SEARCH, 0xFFB0B0B0));
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+            iconLp.rightMargin = dp(12);
+            row.addView(icon, iconLp);
+
+            TextView tv = new TextView(this);
+            tv.setTextSize(isTvDevice ? 14f : 14.5f);
+            tv.setSingleLine(true);
+            tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            android.text.SpannableStringBuilder ssb = new android.text.SpannableStringBuilder(suggestion);
+            String lowerText = suggestion.toLowerCase(java.util.Locale.US);
+            if (!lowerQ.isEmpty() && lowerText.startsWith(lowerQ)) {
+                int split = Math.min(lowerQ.length(), suggestion.length());
+                ssb.setSpan(new android.text.style.ForegroundColorSpan(0xFFCFCFCF),
+                        0, split, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (split < suggestion.length()) {
+                    ssb.setSpan(new android.text.style.ForegroundColorSpan(0xFFFFFFFF),
+                            split, suggestion.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    ssb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                            split, suggestion.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            } else {
+                ssb.setSpan(new android.text.style.ForegroundColorSpan(0xFFF1F1F1),
+                        0, suggestion.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            tv.setText(ssb);
+            row.addView(tv, new LinearLayout.LayoutParams(
+                    0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            row.setOnClickListener(v -> {
+                hideSuggestions();
+                setSearchTextQuietly(suggestion);
+                handleSearchOrDirectPlay();
+            });
+
+            if (!isTvDevice) {
+                TextView btnFill = new TextView(this);
+                btnFill.setText("\u2196");
+                btnFill.setTextColor(0xFFB0B0B0);
+                btnFill.setTextSize(17f);
+                btnFill.setGravity(android.view.Gravity.CENTER);
+                btnFill.setClickable(true);
+                btnFill.setFocusable(true);
+                btnFill.setBackground(makeSuggestRowBg());
+                btnFill.setContentDescription("Masukkan ke kolom cari");
+                btnFill.setOnClickListener(v -> {
+                    String nextText = suggestion + " ";
+                    setSearchTextQuietly(nextText);
+                    etSearch.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT);
+                    scheduleSuggestions(nextText);
+                });
+                row.addView(btnFill, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            }
+
+            if (firstRow == null) firstRow = row;
+            lastRow = row;
+            suggestList.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            if (i < maxCount - 1) {
+                View div = new View(this);
+                div.setBackgroundColor(0xFF282828);
+                div.setFocusable(false);
+                suggestList.addView(div, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 1));
+            }
+        }
+
+        if (isTvDevice) {
+            final View firstRef = firstRow;
+            final View lastRef = lastRow;
+            if (firstRef != null) {
+                firstRef.setOnKeyListener((v, keyCode, event) -> {
+                    if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                        if (keyCode == KeyEvent.KEYCODE_DPAD_UP && etSearch != null) {
+                            etSearch.requestFocus();
+                            return true;
+                        } else if (keyCode == KeyEvent.KEYCODE_BACK) {
+                            hideSuggestions();
+                            if (etSearch != null) etSearch.requestFocus();
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            }
+            if (lastRef != null && lastRef != firstRef) {
+                lastRef.setOnKeyListener((v, keyCode, event) -> {
+                    if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                            return true;
+                        } else if (keyCode == KeyEvent.KEYCODE_BACK) {
+                            hideSuggestions();
+                            if (etSearch != null) etSearch.requestFocus();
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            }
+        }
+
+        suggestScroll.scrollTo(0, 0);
+        suggestScroll.setVisibility(View.VISIBLE);
+    }
+
+    private void hideSuggestions() {
+        suggestToken.incrementAndGet();
+        lastSuggestedQuery = "";
+        if (pendingSuggestRunnable != null) {
+            suggestHandler.removeCallbacks(pendingSuggestRunnable);
+            pendingSuggestRunnable = null;
+        }
+        if (suggestScroll != null) {
+            suggestScroll.setVisibility(View.GONE);
+        }
+    }
+
     private void hideKeyboard() {
         View view = getCurrentFocus();
         if (view == null) view = etSearch;
@@ -1414,6 +1788,10 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
 
     @Override
     public void onBackPressed() {
+        if (suggestScroll != null && suggestScroll.getVisibility() == View.VISIBLE) {
+            hideSuggestions();
+            return;
+        }
         if (!isTvDevice && searchBarContainer != null && searchBarContainer.getVisibility() == View.VISIBLE) {
             closeSearchBar();
             return;
@@ -1904,6 +2282,8 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         if (executor != null) {
             executor.shutdownNow();
         }
+        suggestHandler.removeCallbacksAndMessages(null);
+        if (suggestExecutor != null) { suggestExecutor.shutdownNow(); suggestExecutor = null; }
         super.onDestroy();
     }
 
@@ -1934,7 +2314,8 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         String q = intent.getStringExtra("OPEN_SEARCH_QUERY");
         if (q != null && !q.trim().isEmpty()) {
             lastQuery = q.trim();
-            if (etSearch != null) etSearch.setText(lastQuery);
+            setSearchTextQuietly(lastQuery);
+            hideSuggestions();
             selectedChip = -1;
             updateChipSelection();
             loadTab(TAB_SEARCH);

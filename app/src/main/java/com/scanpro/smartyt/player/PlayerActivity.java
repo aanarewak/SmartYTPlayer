@@ -202,6 +202,9 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
         if (!consumeHandoffIfAny()) {
             readIntentExtras(getIntent());
         }
+        if (isTvDevice || pendingIsShort || isLandscapeNow()) {
+            isFullscreen = true;
+        }
         applyOrientationAndChrome();
 
         Intent serviceIntent = new Intent(this, PlayerService.class);
@@ -216,6 +219,9 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
     @Override
     protected void onResume() {
         super.onResume();
+        if (isTvDevice || isFullscreen || pendingIsShort) {
+            hideSystemBars();
+        }
         if (isBound && playerService != null) {
             boolean hasNew = consumeHandoffIfAny() || (pendingVideoUrl != null && !pendingVideoUrl.isEmpty());
             playerService.setPlaybackListener(this, !hasNew);
@@ -247,11 +253,43 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
         if ("tv".equals(override)) return true;
         if ("mobile".equals(override)) return false;
 
+        Intent launchIntent = getIntent();
+        if (launchIntent != null && launchIntent.getBooleanExtra("IS_TV_MODE", false)) {
+            return true;
+        }
+
         UiModeManager uiModeManager = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
         if (uiModeManager != null && uiModeManager.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION) {
             return true;
         }
-        return getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+        if ((getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true;
+        }
+        PackageManager pm = getPackageManager();
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            return true;
+        }
+        if (pm.hasSystemFeature("android.hardware.type.television")) {
+            return true;
+        }
+        return !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+    }
+
+    private boolean isLandscapeNow() {
+        Configuration cfg = getResources().getConfiguration();
+        if (cfg != null && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            return true;
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        return dm != null && dm.widthPixels > dm.heightPixels;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && (isTvDevice || isFullscreen || pendingIsShort)) {
+            hideSystemBars();
+        }
     }
 
     private void bindViews() {
@@ -526,7 +564,7 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
         pendingVideoId = req.videoId;
         pendingIsLive = req.isLive;
         pendingIsShort = req.isShort;
-        isFullscreen = isTvDevice || pendingIsShort;
+        isFullscreen = isTvDevice || pendingIsShort || isLandscapeNow();
         android.util.Log.i("SmartYTFlow", "PA.handoff seq=" + req.seq + " id=" + req.videoId + " title=" + req.title);
         updateMetadataUi(pendingTitle, pendingAuthor, pendingAvatarUrl, pendingVideoId, pendingIsLive);
         return true;
@@ -545,7 +583,7 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
         pendingIsLive = intent.getBooleanExtra("IS_LIVE", false);
         pendingIsShort = intent.getBooleanExtra("IS_SHORT", false);
 
-        isFullscreen = isTvDevice || pendingIsShort;
+        isFullscreen = isTvDevice || pendingIsShort || isLandscapeNow();
         updateMetadataUi(pendingTitle, pendingAuthor, pendingAvatarUrl, pendingVideoId, pendingIsLive);
     }
 
@@ -739,7 +777,11 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
     private void applyWatchLayout(boolean fullscreenMode) {
         ViewGroup.LayoutParams lp = playerContainer.getLayoutParams();
         if (isTvDevice) {
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            if (lp instanceof android.widget.LinearLayout.LayoutParams) {
+                ((android.widget.LinearLayout.LayoutParams) lp).weight = 0f;
+            }
             watchMetaContainer.setVisibility(View.GONE);
             tvTitle.setVisibility(View.VISIBLE);
             if (btnChannel != null) btnChannel.setVisibility(View.VISIBLE);
@@ -753,7 +795,11 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
             btnFullscreen.setVisibility(View.GONE);
             btnBack.setImageDrawable(new UiIconDrawable(UiIconDrawable.BACK, 0xFFFFFFFF));
         } else if (fullscreenMode) {
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
             lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            if (lp instanceof android.widget.LinearLayout.LayoutParams) {
+                ((android.widget.LinearLayout.LayoutParams) lp).weight = 0f;
+            }
             watchMetaContainer.setVisibility(View.GONE);
             tvTitle.setVisibility(View.VISIBLE);
             if (btnChannel != null) btnChannel.setVisibility(View.GONE);
@@ -772,7 +818,11 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
             DisplayMetrics dm = getResources().getDisplayMetrics();
             int h16x9 = Math.round(dm.widthPixels * 9f / 16f);
             int maxH = Math.round(dm.heightPixels * 0.44f);
+            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
             lp.height = Math.min(h16x9, maxH);
+            if (lp instanceof android.widget.LinearLayout.LayoutParams) {
+                ((android.widget.LinearLayout.LayoutParams) lp).weight = 0f;
+            }
             watchMetaContainer.setVisibility(View.VISIBLE);
             if (watchPillBar != null) watchPillBar.setVisibility(View.GONE);
             tvTitle.setVisibility(View.INVISIBLE);
@@ -789,6 +839,7 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
             btnBack.setImageDrawable(new UiIconDrawable(UiIconDrawable.CHEVRON_DOWN, 0xFFFFFFFF));
         }
         playerContainer.setLayoutParams(lp);
+        if (playerView != null) playerView.requestLayout();
         updateAutoplayUi();
         if (isTvDevice) {
             if (mobileCtrlOverlay != null) mobileCtrlOverlay.setVisibility(View.GONE);
