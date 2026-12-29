@@ -146,7 +146,8 @@ public class PlayerService extends Service {
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (listener != null) {
-                    listener.onBufferingChanged(state == Player.STATE_BUFFERING);
+                    boolean buffering = state == Player.STATE_BUFFERING && (player == null || !player.isPlaying());
+                    listener.onBufferingChanged(buffering);
                 }
                 if (state == Player.STATE_ENDED && !isCurrentLive()
                         && com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(PlayerService.this)) {
@@ -164,6 +165,9 @@ public class PlayerService extends Service {
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 if (listener != null) {
+                    if (isPlaying) {
+                        listener.onBufferingChanged(false);
+                    }
                     listener.onIsPlayingChanged(isPlaying);
                 }
                 updateMediaSessionState();
@@ -287,8 +291,9 @@ public class PlayerService extends Service {
         if (emitCurrent && listener != null && currentItem != null) {
             listener.onMetadataChanged(currentItem);
             if (player != null) {
-                listener.onIsPlayingChanged(player.isPlaying());
-                listener.onBufferingChanged(player.getPlaybackState() == Player.STATE_BUFFERING);
+                boolean isPlaying = player.isPlaying();
+                listener.onBufferingChanged(player.getPlaybackState() == Player.STATE_BUFFERING && !isPlaying);
+                listener.onIsPlayingChanged(isPlaying);
             }
         }
     }

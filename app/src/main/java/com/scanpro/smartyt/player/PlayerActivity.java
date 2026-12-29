@@ -56,6 +56,39 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
     private View playerContainer;
     private PlayerView playerView;
     private ProgressBar progressLoading;
+    private final android.os.Handler bufferingGuardHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private long lastGuardPos = -1L;
+    private final Runnable bufferingGuardRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isAlive() || progressLoading == null) return;
+            if (isResolvingRelated || isSwitchingQuality) {
+                lastGuardPos = -1L;
+                bufferingGuardHandler.postDelayed(this, 400L);
+                return;
+            }
+            if (isBound && playerService != null && playerService.getPlayer() != null) {
+                Player p = playerService.getPlayer();
+                int st = p.getPlaybackState();
+                long curPos = p.getCurrentPosition();
+                boolean advancing = p.getPlayWhenReady() && lastGuardPos >= 0L && (curPos - lastGuardPos) >= 150L;
+                if (p.isPlaying() || st != Player.STATE_BUFFERING || advancing) {
+                    lastGuardPos = -1L;
+                    progressLoading.setVisibility(View.GONE);
+                    if (!isTvDevice) updateMobilePlayPauseIcon();
+                    return;
+                }
+                lastGuardPos = curPos;
+            } else {
+                lastGuardPos = -1L;
+                progressLoading.setVisibility(View.GONE);
+                return;
+            }
+            if (progressLoading.getVisibility() == View.VISIBLE) {
+                bufferingGuardHandler.postDelayed(this, 400L);
+            }
+        }
+    };
     private View topBar;
     private ImageView btnBack;
     private ImageView btnFullscreen;
@@ -295,6 +328,7 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
     private void bindViews() {
         playerContainer = findViewById(R.id.player_container);
         playerView = findViewById(R.id.player_view);
+        playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER);
         progressLoading = findViewById(R.id.progress_loading);
         topBar = findViewById(R.id.top_bar);
         btnBack = findViewById(R.id.btn_back);
@@ -1992,17 +2026,40 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
         });
     }
 
+    private void updateBufferingSpinner(boolean requested) {
+        if (progressLoading == null) return;
+        boolean show = requested;
+        if (isResolvingRelated || isSwitchingQuality) {
+            show = true;
+        } else if (isBound && playerService != null && playerService.getPlayer() != null) {
+            Player p = playerService.getPlayer();
+            if (p.isPlaying() || p.getPlaybackState() != Player.STATE_BUFFERING) {
+                show = false;
+            }
+        }
+        progressLoading.setVisibility(show ? View.VISIBLE : View.GONE);
+        bufferingGuardHandler.removeCallbacks(bufferingGuardRunnable);
+        if (show) {
+            lastGuardPos = (isBound && playerService != null && playerService.getPlayer() != null)
+                    ? playerService.getPlayer().getCurrentPosition() : -1L;
+            bufferingGuardHandler.postDelayed(bufferingGuardRunnable, 400L);
+        } else {
+            lastGuardPos = -1L;
+        }
+        if (!isTvDevice) updateMobilePlayPauseIcon();
+    }
+
     @Override
     public void onBufferingChanged(boolean isBuffering) {
-        runOnUiThread(() -> {
-            progressLoading.setVisibility(isBuffering ? View.VISIBLE : View.GONE);
-            if (!isTvDevice) updateMobilePlayPauseIcon();
-        });
+        runOnUiThread(() -> updateBufferingSpinner(isBuffering));
     }
 
     @Override
     public void onIsPlayingChanged(boolean isPlaying) {
         runOnUiThread(() -> {
+            if (isPlaying) {
+                updateBufferingSpinner(false);
+            }
             if (!isTvDevice) {
                 updateMobilePlayPauseIcon();
                 if (isPlaying && mobileCtrlVisible) {
@@ -2042,6 +2099,7 @@ public class PlayerActivity extends AppCompatActivity implements PlayerService.P
             unbindService(connection);
             isBound = false;
         }
+        bufferingGuardHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
