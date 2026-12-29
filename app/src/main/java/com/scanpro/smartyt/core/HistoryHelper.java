@@ -137,6 +137,10 @@ public class HistoryHelper {
     }
 
     public static List<String> getRecommendationSeedQueries(Context ctx, int maxSeeds) {
+        return getRecommendationSeedQueries(ctx, maxSeeds, false);
+    }
+
+    public static List<String> getRecommendationSeedQueries(Context ctx, int maxSeeds, boolean skipShorts) {
         List<String> seeds = new ArrayList<>();
         if (ctx == null || maxSeeds <= 0) return seeds;
         SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
@@ -147,10 +151,12 @@ public class HistoryHelper {
             for (int i = 0; i < arr.length() && unique.size() < maxSeeds; i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
+                if (skipShorts && o.optBoolean("short", false)) continue;
                 String title = o.optString("title", "");
                 String author = o.optString("author", "").trim();
 
-                if (i == 0 && !author.isEmpty() && !author.equalsIgnoreCase("YouTube")) {
+                if (unique.isEmpty() && !author.isEmpty() && !author.equalsIgnoreCase("YouTube")
+                        && !author.equalsIgnoreCase("Shorts")) {
                     unique.add(author);
                     continue;
                 }
@@ -162,13 +168,16 @@ public class HistoryHelper {
                         sb.append(k);
                     }
                     unique.add(sb.toString());
-                } else if (!author.isEmpty() && !author.equalsIgnoreCase("YouTube")) {
+                } else if (!author.isEmpty() && !author.equalsIgnoreCase("YouTube")
+                        && !author.equalsIgnoreCase("Shorts")) {
                     unique.add(author);
                 }
             }
             if (unique.size() < maxSeeds && arr.length() > 0) {
-                JSONObject first = arr.optJSONObject(0);
-                if (first != null) {
+                for (int i = 0; i < arr.length() && unique.size() < maxSeeds; i++) {
+                    JSONObject first = arr.optJSONObject(i);
+                    if (first == null) continue;
+                    if (skipShorts && first.optBoolean("short", false)) continue;
                     List<String> kws = extractKeywords(first.optString("title", ""), 3);
                     if (!kws.isEmpty()) {
                         StringBuilder sb = new StringBuilder();
@@ -177,6 +186,7 @@ public class HistoryHelper {
                             sb.append(k);
                         }
                         unique.add(sb.toString());
+                        break;
                     }
                 }
             }
@@ -185,7 +195,6 @@ public class HistoryHelper {
         }
         return seeds.size() > maxSeeds ? seeds.subList(0, maxSeeds) : seeds;
     }
-
     public static List<VideoItem> rankHomeRecommendations(Context ctx, List<VideoItem> items) {
         if (items == null || items.isEmpty()) return new ArrayList<>();
 

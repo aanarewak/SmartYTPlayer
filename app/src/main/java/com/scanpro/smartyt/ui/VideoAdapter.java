@@ -34,8 +34,13 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
         void onItemClick(VideoItem item, int position);
     }
 
+    public interface OnShortActionListener {
+        void onOpenFullShort(VideoItem item, int position);
+    }
+
     private final List<VideoItem> items = new ArrayList<>();
     private final OnItemClickListener listener;
+    private OnShortActionListener shortActionListener;
     private final ColorDrawable placeholder = new ColorDrawable(0xFF222222);
     private int mode;
 
@@ -49,6 +54,26 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
             this.mode = newMode;
             notifyDataSetChanged();
         }
+    }
+
+    public void setOnShortActionListener(OnShortActionListener l) {
+        this.shortActionListener = l;
+    }
+
+    public VideoItem getItem(int position) {
+        if (position < 0 || position >= items.size()) return null;
+        return items.get(position);
+    }
+
+    public void updateItemMetaSilent(int position, String newTitle, String newAuthor) {
+        if (position < 0 || position >= items.size()) return;
+        VideoItem old = items.get(position);
+        if (old == null) return;
+        String t = (newTitle != null && !newTitle.isEmpty()) ? newTitle : old.title;
+        String a = (newAuthor != null && !newAuthor.isEmpty()) ? newAuthor : old.author;
+        items.set(position, new VideoItem(
+                old.videoId, t, a, old.thumbnailUrl, old.durationText,
+                old.viewCountText, old.isLive, old.isShort, old.channelAvatarUrl, old.channelId));
     }
 
     public void setItems(List<VideoItem> newItems) {
@@ -163,6 +188,40 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
             holder.thumb.setImageDrawable(placeholder);
         }
 
+        if (mode == MODE_SHORT) {
+            holder.thumb.setVisibility(View.VISIBLE);
+            if (holder.shortScrim != null) {
+                holder.shortScrim.setBackground(new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0x00000000, 0xCC000000}));
+            }
+            if (holder.shortProgress != null) holder.shortProgress.setVisibility(View.GONE);
+            if (holder.shortSeekProgress != null) {
+                holder.shortSeekProgress.setProgress(0);
+                holder.shortSeekProgress.setVisibility(View.GONE);
+            }
+            if (holder.shortPauseIcon != null) {
+                GradientDrawable pBg = new GradientDrawable();
+                pBg.setShape(GradientDrawable.OVAL);
+                pBg.setColor(0x99000000);
+                holder.shortPauseIcon.setBackground(pBg);
+                holder.shortPauseIcon.setVisibility(View.GONE);
+            }
+            if (holder.btnShortOpenFull != null) {
+                GradientDrawable fBg = new GradientDrawable();
+                fBg.setShape(GradientDrawable.OVAL);
+                fBg.setColor(0x77000000);
+                holder.btnShortOpenFull.setBackground(fBg);
+                holder.btnShortOpenFull.setImageDrawable(new UiIconDrawable(UiIconDrawable.FULLSCREEN, 0xFFFFFFFF));
+                holder.btnShortOpenFull.setOnClickListener(v -> {
+                    int pos = holder.getBindingAdapterPosition();
+                    if (pos != RecyclerView.NO_POSITION && shortActionListener != null) {
+                        shortActionListener.onOpenFullShort(items.get(pos), pos);
+                    }
+                });
+            }
+        }
+
                 View.OnClickListener openCh = v -> {
             if (item.author == null || item.author.trim().isEmpty() || "Shorts".equalsIgnoreCase(item.author)) return;
             android.content.Intent ci = new android.content.Intent(v.getContext(), com.scanpro.smartyt.ChannelActivity.class);
@@ -240,6 +299,11 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
         final TextView badge;
         final TextView avatar;
         final ImageView avatarImg;
+        final View shortScrim;
+        final android.widget.ProgressBar shortProgress;
+        final android.widget.ProgressBar shortSeekProgress;
+        final ImageView shortPauseIcon;
+        final ImageView btnShortOpenFull;
 
         VideoViewHolder(@NonNull View itemView, int viewType) {
             super(itemView);
@@ -249,6 +313,11 @@ public class VideoAdapter extends RecyclerView.Adapter<VideoAdapter.VideoViewHol
             badge = itemView.findViewById(R.id.tv_badge);
             avatar = itemView.findViewById(R.id.tv_avatar);
             avatarImg = itemView.findViewById(R.id.iv_avatar);
+            shortScrim = itemView.findViewById(R.id.short_bottom_scrim);
+            shortProgress = itemView.findViewById(R.id.short_progress);
+            shortSeekProgress = itemView.findViewById(R.id.short_seek_progress);
+            shortPauseIcon = itemView.findViewById(R.id.short_pause_icon);
+            btnShortOpenFull = itemView.findViewById(R.id.btn_short_open_full);
 
             if (viewType == MODE_TV || viewType == MODE_TV_CARD || viewType == MODE_TV_SHORT_CARD) {
                 final boolean bringFront = (viewType == MODE_TV);

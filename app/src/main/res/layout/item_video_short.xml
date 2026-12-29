@@ -6,12 +6,24 @@
     android:clickable="true"
     android:focusable="true">
 
+    <FrameLayout
+        android:id="@+id/short_player_slot"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000" />
+
     <ImageView
         android:id="@+id/iv_thumb"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="Short Thumbnail"
         android:scaleType="centerCrop" />
+
+    <View
+        android:id="@+id/short_bottom_scrim"
+        android:layout_width="match_parent"
+        android:layout_height="190dp"
+        android:layout_gravity="bottom" />
 
     <TextView
         android:id="@+id/tv_badge"
@@ -24,32 +36,81 @@
         android:paddingTop="3dp"
         android:paddingRight="8dp"
         android:paddingBottom="3dp"
-        android:text="SHORT"
+        android:text="SHORTS"
         android:textColor="#FFFFFF"
         android:textSize="11sp"
         android:textStyle="bold" />
 
-    <TextView
+    <ProgressBar
+        android:id="@+id/short_progress"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/short_pause_icon"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="center"
+        android:contentDescription="Play atau Pause"
+        android:padding="17dp"
+        android:visibility="gone" />
+
+    <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
-        android:background="@drawable/bg_badge_dark"
-        android:paddingLeft="18dp"
-        android:paddingTop="10dp"
-        android:paddingRight="18dp"
-        android:paddingBottom="10dp"
-        android:text="PUTAR"
-        android:textColor="#FFFFFF"
-        android:textSize="15sp"
-        android:textStyle="bold" />
+        android:layout_gravity="bottom|right"
+        android:layout_marginRight="12dp"
+        android:layout_marginBottom="26dp"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:layout_width="42dp"
+            android:layout_height="42dp">
+
+            <TextView
+                android:id="@+id/tv_avatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/iv_avatar"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:contentDescription="Channel"
+                android:focusable="true"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <ImageView
+            android:id="@+id/btn_short_open_full"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginTop="14dp"
+            android:clickable="true"
+            android:contentDescription="Buka Player Penuh"
+            android:focusable="true"
+            android:padding="10dp" />
+    </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="#AA000000"
         android:orientation="vertical"
-        android:padding="14dp">
+        android:paddingLeft="14dp"
+        android:paddingRight="70dp"
+        android:paddingBottom="18dp">
 
         <TextView
             android:id="@+id/tv_title"
@@ -57,8 +118,12 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="2"
+            android:shadowColor="#CC000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="4"
             android:textColor="#FFFFFF"
-            android:textSize="16sp"
+            android:textSize="15.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -68,7 +133,22 @@
             android:layout_marginTop="4dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="#DDDDDD"
+            android:shadowColor="#CC000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="3"
+            android:textColor="#E0E0E0"
             android:textSize="13sp" />
     </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/short_seek_progress"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_gravity="bottom"
+        android:max="1000"
+        android:progress="0"
+        android:progressDrawable="@drawable/bg_mini_progress"
+        android:visibility="gone" />
 </FrameLayout>

@@ -423,6 +423,8 @@ public class PlayerService extends Service {
         if (hasNext()) {
             currentIndex++;
             loadCurrentItem();
+        } else {
+            tryAutoplayNextRelated(true);
         }
     }
 
@@ -514,6 +516,10 @@ public class PlayerService extends Service {
     }
 
     private void tryAutoplayNextRelated() {
+        tryAutoplayNextRelated(false);
+    }
+
+    private void tryAutoplayNextRelated(final boolean manual) {
         if (isAutoResolvingNext || currentItem == null) return;
         final String curId = currentItem.videoId != null ? currentItem.videoId : "";
         final boolean curShort = currentItem.isShort;
@@ -521,8 +527,14 @@ public class PlayerService extends Service {
         isAutoResolvingNext = true;
 
         java.util.List<com.scanpro.smartyt.core.VideoItem> candidates =
-                com.scanpro.smartyt.core.HistoryHelper.dedupeExcluding(
-                        com.scanpro.smartyt.core.FeedCache.getRelated(curId, 40), curId);
+                !curId.isEmpty()
+                        ? com.scanpro.smartyt.core.HistoryHelper.dedupeExcluding(
+                                com.scanpro.smartyt.core.FeedCache.getRelatedFor(curId, 40), curId)
+                        : new java.util.ArrayList<>();
+        if (candidates.isEmpty()) {
+            candidates = com.scanpro.smartyt.core.HistoryHelper.dedupeExcluding(
+                    com.scanpro.smartyt.core.FeedCache.getRelated(curId, 40), curId);
+        }
         if (candidates.isEmpty() && !curId.isEmpty()) {
             candidates = com.scanpro.smartyt.core.HistoryHelper.dedupeExcluding(
                     com.scanpro.smartyt.core.FeedCache.getRelated("", 40), curId);
@@ -532,18 +544,23 @@ public class PlayerService extends Service {
             if (v == null || v.videoId == null || v.videoId.isEmpty()) continue;
             if (v.isLive) continue;
             if (playedVideoIds.contains(v.videoId)) continue;
-            if (!curShort && v.isShort) continue;
+            if (!curShort && com.scanpro.smartyt.core.FeedCache.isLikelyShort(v)) continue;
             ordered.add(v);
         }
         if (ordered.isEmpty()) {
             for (com.scanpro.smartyt.core.VideoItem v : candidates) {
                 if (v == null || v.videoId == null || v.videoId.isEmpty() || v.isLive) continue;
+                if (!curShort && com.scanpro.smartyt.core.FeedCache.isLikelyShort(v)) continue;
                 if (!v.videoId.equals(curId)) ordered.add(v);
             }
         }
         if (ordered.isEmpty()) {
             isAutoResolvingNext = false;
             Log.w("PlayerService", "Autoplay: tidak ada kandidat related untuk " + curId);
+            if (manual) {
+                mainHandler.post(() -> android.widget.Toast.makeText(
+                        getApplicationContext(), "Video berikutnya belum tersedia", android.widget.Toast.LENGTH_SHORT).show());
+            }
             return;
         }
 
@@ -565,14 +582,14 @@ public class PlayerService extends Service {
                         final String avatar = cand.channelAvatarUrl != null ? cand.channelAvatarUrl : "";
                         mainHandler.post(() -> {
                             if (playbackGeneration != gen || player == null
-                                    || !com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(PlayerService.this)) {
+                                    || (!manual && !com.scanpro.smartyt.core.AppPrefs.isAutoplayEnabled(PlayerService.this))) {
                                 isAutoResolvingNext = false;
                                 return;
                             }
                             isAutoResolvingNext = false;
-                            Log.i("PlayerService", "Autoplay -> " + vos.videoId + " (" + title + ")");
+                            Log.i("PlayerService", (manual ? "Next" : "Autoplay") + " -> " + vos.videoId + " (" + title + ")");
                             android.widget.Toast.makeText(getApplicationContext(),
-                                    "Autoplay: " + title, android.widget.Toast.LENGTH_SHORT).show();
+                                    (manual ? "Berikutnya: " : "Autoplay: ") + title, android.widget.Toast.LENGTH_SHORT).show();
                             playStream(vos.videoUrl, vos.audioUrl, vos.hlsManifestUrl,
                                     title, author, avatar, vos.videoId, vos.isLive, cand.isShort);
                         });
@@ -585,7 +602,6 @@ public class PlayerService extends Service {
             mainHandler.post(() -> isAutoResolvingNext = false);
         }, "smartyt-autoplay").start();
     }
-
     public int getCurrentMaxHeight() {
         return currentMaxHeight;
     }

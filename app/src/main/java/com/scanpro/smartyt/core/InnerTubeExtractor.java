@@ -30,12 +30,12 @@ public class InnerTubeExtractor {
     private static final String WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-    private static final String DEFAULT_WEB_VER = "2.20250115.00.00";
+    private static final String DEFAULT_WEB_VER = "2.20261222.00.00";
     private static final String DEFAULT_ANDROID_VR_VER = "1.65.10";
-    private static final String DEFAULT_IOS_VER = "20.10.4";
+    private static final String DEFAULT_IOS_VER = "21.26.4";
     private static final String DEFAULT_IOS_OS_VER = "18.3.2.22D82";
-    private static final String DEFAULT_ANDROID_VER = "20.10.38";
-    public static final int BUILTIN_CONFIG_VERSION = 3;
+    private static final String DEFAULT_ANDROID_VER = "21.26.364";
+    public static final int BUILTIN_CONFIG_VERSION = 4;
     private static final long VISITOR_TTL_MS = 30L * 60L * 1000L;
 
     private static final Pattern VIDEO_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{11}$");
@@ -148,6 +148,62 @@ public class InnerTubeExtractor {
         return items;
     }
 
+    public List<VideoItem> fetchHomeFeedVideosOnly() throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("context", buildWebContext(true));
+        body.put("browseId", "FEwhat_to_watch");
+        JSONObject res = postJson(
+                BASE_URL + "/browse?prettyPrint=false",
+                body,
+                WEB_UA,
+                "1",
+                getWebVersion(),
+                visitorData
+        );
+        captureVisitorData(res);
+        List<VideoItem> items = FeedCache.filterVideosOnly(parseVideoList(res, false, true));
+        if (items.size() < 8) {
+            List<VideoItem> extra = FeedCache.filterVideosOnly(search("video indonesia terbaru", false, false, true));
+            Set<String> seen = new HashSet<>();
+            for (VideoItem it : items) seen.add(it.videoId);
+            for (VideoItem it : extra) {
+                if (it != null && seen.add(it.videoId)) items.add(it);
+            }
+        }
+        return items;
+    }
+
+    public List<VideoItem> fetchRelatedVideos(String videoId) throws Exception {
+        String vid = extractVideoId(videoId);
+        if (vid.isEmpty()) return new ArrayList<>();
+        JSONObject body = new JSONObject();
+        body.put("context", buildWebContext(true));
+        body.put("videoId", vid);
+        JSONObject res = postJson(
+                BASE_URL + "/next?prettyPrint=false",
+                body,
+                WEB_UA,
+                "1",
+                getWebVersion(),
+                visitorData
+        );
+        captureVisitorData(res);
+        Object target = res;
+        JSONObject contents = res.optJSONObject("contents");
+        if (contents != null) {
+            JSONObject twoCol = contents.optJSONObject("twoColumnWatchNextResults");
+            if (twoCol != null) {
+                JSONObject sec = twoCol.optJSONObject("secondaryResults");
+                if (sec != null) target = sec;
+            }
+        }
+        List<VideoItem> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        seen.add(vid);
+        collectRelatedVideos(target, out, seen, 0);
+        return FeedCache.filterVideosOnly(out);
+    }
+
     public List<VideoItem> fetchShortsFeed() throws Exception {
         List<VideoItem> items = search("#shorts indonesia", false, true);
         if (items.isEmpty()) {
@@ -161,6 +217,10 @@ public class InnerTubeExtractor {
     }
 
     public List<VideoItem> search(String query, boolean liveOnly, boolean shortsOnly) throws Exception {
+        return search(query, liveOnly, shortsOnly, false);
+    }
+
+    public List<VideoItem> search(String query, boolean liveOnly, boolean shortsOnly, boolean skipShorts) throws Exception {
         JSONObject body = new JSONObject();
         body.put("context", buildWebContext(true));
         String finalQuery = query != null ? query.trim() : "";
@@ -177,7 +237,7 @@ public class InnerTubeExtractor {
                 visitorData
         );
         captureVisitorData(res);
-        List<VideoItem> parsed = parseVideoList(res, shortsOnly);
+        List<VideoItem> parsed = parseVideoList(res, shortsOnly, skipShorts);
         if (!liveOnly) {
             return parsed;
         }
@@ -189,7 +249,6 @@ public class InnerTubeExtractor {
         }
         return liveItems.isEmpty() ? parsed : liveItems;
     }
-
     public ResolvedStream resolveStream(String videoIdOrUrl, boolean isShortHint) throws Exception {
         return resolveStream(videoIdOrUrl, isShortHint, 1080);
     }
@@ -562,19 +621,23 @@ public class InnerTubeExtractor {
     }
 
     private List<VideoItem> parseVideoList(JSONObject root, boolean forceShort) {
+        return parseVideoList(root, forceShort, false);
+    }
+
+    private List<VideoItem> parseVideoList(JSONObject root, boolean forceShort, boolean skipShorts) {
         List<VideoItem> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        collectVideos(root, out, seen, forceShort, 0);
+        collectVideos(root, out, seen, forceShort, skipShorts, 0);
         return out;
     }
 
-    private void collectVideos(Object node, List<VideoItem> out, Set<String> seen, boolean forceShort, int depth) {
+    private void collectVideos(Object node, List<VideoItem> out, Set<String> seen, boolean forceShort, boolean skipShorts, int depth) {
         if (node == null || depth > 18 || out.size() >= 40) return;
 
         if (node instanceof JSONArray) {
             JSONArray arr = (JSONArray) node;
             for (int i = 0; i < arr.length(); i++) {
-                collectVideos(arr.opt(i), out, seen, forceShort, depth + 1);
+                collectVideos(arr.opt(i), out, seen, forceShort, skipShorts, depth + 1);
             }
             return;
         }
@@ -585,18 +648,18 @@ public class InnerTubeExtractor {
         if (obj.has("videoRenderer")) {
             JSONObject vr = obj.optJSONObject("videoRenderer");
             VideoItem item = parseVideoRenderer(vr, forceShort);
-            if (item != null && seen.add(item.videoId)) {
+            if (item != null && (!skipShorts || !FeedCache.isLikelyShort(item)) && seen.add(item.videoId)) {
                 out.add(item);
             }
         }
-        if (obj.has("reelItemRenderer")) {
+        if (!skipShorts && obj.has("reelItemRenderer")) {
             JSONObject rr = obj.optJSONObject("reelItemRenderer");
             VideoItem item = parseReelItemRenderer(rr);
             if (item != null && seen.add(item.videoId)) {
                 out.add(item);
             }
         }
-        if (obj.has("shortsLockupViewModel")) {
+        if (!skipShorts && obj.has("shortsLockupViewModel")) {
             JSONObject sl = obj.optJSONObject("shortsLockupViewModel");
             VideoItem item = parseShortsLockup(sl);
             if (item != null && seen.add(item.videoId)) {
@@ -611,10 +674,207 @@ public class InnerTubeExtractor {
                     || "shortsLockupViewModel".equals(key)) {
                 continue;
             }
-            collectVideos(obj.opt(key), out, seen, forceShort, depth + 1);
+            if (skipShorts && ("reelShelfRenderer".equals(key) || "shortsShelfViewModel".equals(key))) {
+                continue;
+            }
+            collectVideos(obj.opt(key), out, seen, forceShort, skipShorts, depth + 1);
         }
     }
 
+    private void collectRelatedVideos(Object node, List<VideoItem> out, Set<String> seen, int depth) {
+        if (node == null || depth > 20 || out.size() >= 30) return;
+
+        if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectRelatedVideos(arr.opt(i), out, seen, depth + 1);
+            }
+            return;
+        }
+
+        if (!(node instanceof JSONObject)) return;
+        JSONObject obj = (JSONObject) node;
+
+        if (obj.has("compactVideoRenderer")) {
+            VideoItem item = parseCompactVideoRenderer(obj.optJSONObject("compactVideoRenderer"));
+            if (item != null && !FeedCache.isLikelyShort(item) && seen.add(item.videoId)) {
+                out.add(item);
+            }
+        }
+        if (obj.has("videoRenderer")) {
+            VideoItem item = parseVideoRenderer(obj.optJSONObject("videoRenderer"), false);
+            if (item != null && !FeedCache.isLikelyShort(item) && seen.add(item.videoId)) {
+                out.add(item);
+            }
+        }
+        if (obj.has("lockupViewModel")) {
+            VideoItem item = parseLockupViewModel(obj.optJSONObject("lockupViewModel"));
+            if (item != null && !FeedCache.isLikelyShort(item) && seen.add(item.videoId)) {
+                out.add(item);
+            }
+        }
+
+        Iterator<String> keys = obj.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if ("compactVideoRenderer".equals(key) || "videoRenderer".equals(key)
+                    || "lockupViewModel".equals(key) || "reelItemRenderer".equals(key)
+                    || "shortsLockupViewModel".equals(key) || "reelShelfRenderer".equals(key)
+                    || "shortsShelfViewModel".equals(key)) {
+                continue;
+            }
+            collectRelatedVideos(obj.opt(key), out, seen, depth + 1);
+        }
+    }
+
+    private VideoItem parseCompactVideoRenderer(JSONObject cvr) {
+        if (cvr == null) return null;
+        String videoId = cvr.optString("videoId", "");
+        if (!VIDEO_ID_PATTERN.matcher(videoId).matches()) return null;
+
+        String title = readText(cvr.optJSONObject("title"));
+        if (title.isEmpty()) return null;
+        String author = readText(cvr.optJSONObject("shortBylineText"));
+        if (author.isEmpty()) author = readText(cvr.optJSONObject("longBylineText"));
+        String duration = readText(cvr.optJSONObject("lengthText"));
+        String views = readText(cvr.optJSONObject("shortViewCountText"));
+        if (views.isEmpty()) views = readText(cvr.optJSONObject("viewCountText"));
+        String thumb = readThumbnail(cvr.optJSONObject("thumbnail"), videoId);
+
+        boolean isLive = hasLiveBadge(cvr)
+                || (duration.isEmpty() && (views.toLowerCase().contains("watching")
+                || views.toLowerCase().contains("menonton")));
+        boolean isShort = isShortEndpoint(cvr.optJSONObject("navigationEndpoint"));
+
+        String avatar = extractChannelAvatar(cvr);
+        if (avatar.isEmpty()) {
+            JSONObject chThumb = cvr.optJSONObject("channelThumbnail");
+            if (chThumb != null) {
+                avatar = pickFirstThumbUrl(chThumb.optJSONArray("thumbnails"));
+            }
+        }
+        return new VideoItem(videoId, title, author, thumb, isLive ? "LIVE" : duration, views, isLive, isShort, avatar, extractChannelId(cvr));
+    }
+
+    private VideoItem parseLockupViewModel(JSONObject lm) {
+        if (lm == null) return null;
+        String contentType = lm.optString("contentType", "");
+        if (contentType.contains("PLAYLIST") || contentType.contains("SHORT") || contentType.contains("CHANNEL")) {
+            return null;
+        }
+        String videoId = lm.optString("contentId", "");
+        if (!VIDEO_ID_PATTERN.matcher(videoId).matches()) return null;
+
+        JSONObject rCtx = lm.optJSONObject("rendererContext");
+        if (rCtx != null) {
+            JSONObject cmdCtx = rCtx.optJSONObject("commandContext");
+            if (cmdCtx != null) {
+                JSONObject onTap = cmdCtx.optJSONObject("onTap");
+                if (onTap != null) {
+                    JSONObject ic = onTap.optJSONObject("innertubeCommand");
+                    if (ic != null && isShortEndpoint(ic)) return null;
+                }
+            }
+        }
+
+        String title = "";
+        String author = "";
+        String views = "";
+        String avatar = "";
+        JSONObject metaWrap = lm.optJSONObject("metadata");
+        if (metaWrap != null) {
+            JSONObject lmv = metaWrap.optJSONObject("lockupMetadataViewModel");
+            if (lmv != null) {
+                JSONObject tObj = lmv.optJSONObject("title");
+                if (tObj != null) title = tObj.optString("content", "");
+                JSONObject cmWrap = lmv.optJSONObject("metadata");
+                if (cmWrap != null) {
+                    JSONObject cmv = cmWrap.optJSONObject("contentMetadataViewModel");
+                    if (cmv != null) {
+                        JSONArray rows = cmv.optJSONArray("metadataRows");
+                        if (rows != null) {
+                            if (rows.length() > 0) {
+                                JSONObject r0 = rows.optJSONObject(0);
+                                JSONArray p0 = r0 != null ? r0.optJSONArray("metadataParts") : null;
+                                if (p0 != null && p0.length() > 0) {
+                                    JSONObject pt = p0.optJSONObject(0);
+                                    JSONObject tx = pt != null ? pt.optJSONObject("text") : null;
+                                    if (tx != null) author = tx.optString("content", "");
+                                }
+                            }
+                            if (rows.length() > 1) {
+                                JSONObject r1 = rows.optJSONObject(1);
+                                JSONArray p1 = r1 != null ? r1.optJSONArray("metadataParts") : null;
+                                if (p1 != null) {
+                                    StringBuilder vsb = new StringBuilder();
+                                    for (int i = 0; i < p1.length(); i++) {
+                                        JSONObject pt = p1.optJSONObject(i);
+                                        JSONObject tx = pt != null ? pt.optJSONObject("text") : null;
+                                        String vPart = tx != null ? tx.optString("content", "").trim() : "";
+                                        if (!vPart.isEmpty()) {
+                                            if (vsb.length() > 0) vsb.append(" \u2022 ");
+                                            vsb.append(vPart);
+                                        }
+                                    }
+                                    views = vsb.toString();
+                                }
+                            }
+                        }
+                    }
+                }
+                JSONObject imgWrap = lmv.optJSONObject("image");
+                if (imgWrap != null) {
+                    JSONObject dav = imgWrap.optJSONObject("decoratedAvatarViewModel");
+                    JSONObject av1 = dav != null ? dav.optJSONObject("avatar") : null;
+                    JSONObject avm = av1 != null ? av1.optJSONObject("avatarViewModel") : null;
+                    JSONObject avImg = avm != null ? avm.optJSONObject("image") : null;
+                    if (avImg != null) {
+                        avatar = pickFirstThumbUrl(avImg.optJSONArray("sources"));
+                    }
+                }
+            }
+        }
+        if (title.isEmpty()) return null;
+
+        String thumb = "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
+        String duration = "";
+        boolean isLive = false;
+        JSONObject ci = lm.optJSONObject("contentImage");
+        if (ci != null) {
+            JSONObject tvm = ci.optJSONObject("thumbnailViewModel");
+            if (tvm != null) {
+                JSONObject img = tvm.optJSONObject("image");
+                if (img != null) {
+                    String foundThumb = pickFirstThumbUrl(img.optJSONArray("sources"));
+                    if (!foundThumb.isEmpty()) thumb = foundThumb;
+                }
+                JSONArray overlays = tvm.optJSONArray("overlays");
+                if (overlays != null) {
+                    for (int i = 0; i < overlays.length(); i++) {
+                        JSONObject ov = overlays.optJSONObject(i);
+                        JSONObject bot = ov != null ? ov.optJSONObject("thumbnailBottomOverlayViewModel") : null;
+                        JSONArray badges = bot != null ? bot.optJSONArray("badges") : null;
+                        if (badges != null) {
+                            for (int j = 0; j < badges.length(); j++) {
+                                JSONObject b = badges.optJSONObject(j);
+                                JSONObject tb = b != null ? b.optJSONObject("thumbnailBadgeViewModel") : null;
+                                if (tb != null) {
+                                    String bt = tb.optString("text", "").trim();
+                                    String bs = tb.optString("badgeStyle", "");
+                                    if (bs.contains("LIVE") || "LIVE".equalsIgnoreCase(bt)) {
+                                        isLive = true;
+                                    } else if (duration.isEmpty() && !bt.isEmpty()) {
+                                        duration = bt;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return new VideoItem(videoId, title, author, thumb, isLive ? "LIVE" : duration, views, isLive, false, avatar, "");
+    }
     private VideoItem parseVideoRenderer(JSONObject vr, boolean forceShort) {
         if (vr == null) return null;
         String videoId = vr.optString("videoId", "");

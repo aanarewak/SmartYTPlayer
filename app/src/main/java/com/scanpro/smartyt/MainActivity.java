@@ -142,6 +142,77 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
     private UiIconDrawable homeIcon, homeFilledIcon, shortsIcon, liveIcon, settingsIcon;
     private String lastMiniVideoId = "";
 
+    // Mobile-only inline Shorts player
+    private static final class CachedShortStream {
+        final ResolvedStream stream;
+        final long cachedAtMs;
+        CachedShortStream(ResolvedStream stream, long cachedAtMs) {
+            this.stream = stream;
+            this.cachedAtMs = cachedAtMs;
+        }
+    }
+    private static final long SHORT_CACHE_TTL_MS = 20L * 60L * 1000L;
+    private SimpleExoPlayer shortsPlayer;
+    private com.google.android.exoplayer2.ui.PlayerView shortsPlayerView;
+    private ExecutorService shortsResolveExecutor;
+    private final java.util.LinkedHashMap<String, CachedShortStream> shortStreamCache =
+            new java.util.LinkedHashMap<String, CachedShortStream>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, CachedShortStream> eldest) {
+                    return size() > 20;
+                }
+            };
+    private final java.util.Set<String> shortPrefetchingIds = new java.util.HashSet<>();
+    private int currentShortPos = -1;
+    private int activeShortPlayingPos = -1;
+    private String lastRecordedShortId = "";
+    private String currentShortFallbackMuxed = "";
+    private boolean currentShortTriedFallback = false;
+    private volatile int shortPlayToken = 0;
+    private final Handler shortsHandler = new Handler(Looper.getMainLooper());
+    private final Runnable shortsProgressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isTvDevice || !isAlive() || currentTab != TAB_SHORTS || shortsPlayer == null) return;
+            View card = findShortViewAt(currentShortPos);
+            if (card != null) {
+                ProgressBar pb = card.findViewById(R.id.short_seek_progress);
+                if (pb != null) {
+                    long dur = shortsPlayer.getDuration();
+                    if (dur > 0 && dur != C.TIME_UNSET) {
+                        pb.setVisibility(View.VISIBLE);
+                        pb.setProgress((int) Math.min(1000L, (Math.max(0L, shortsPlayer.getCurrentPosition()) * 1000L) / dur));
+                    } else {
+                        pb.setVisibility(View.GONE);
+                    }
+                }
+            }
+            shortsHandler.postDelayed(this, 250L);
+        }
+    };
+    private final Runnable shortsPauseFadeRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isTvDevice || currentTab != TAB_SHORTS || shortsPlayer == null) return;
+            if (shortsPlayer.getPlayWhenReady()) {
+                View card = findShortViewAt(currentShortPos);
+                if (card != null) {
+                    ImageView icon = card.findViewById(R.id.short_pause_icon);
+                    if (icon != null) icon.setVisibility(View.GONE);
+                }
+            }
+        }
+    };
+    private final RecyclerView.OnScrollListener shortsScrollListener = new RecyclerView.OnScrollListener() {
+        @Override
+        public void onScrollStateChanged(RecyclerView recyclerView, int newState) {
+            if (isTvDevice || currentTab != TAB_SHORTS) return;
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                checkAndPlaySnappedShort();
+            }
+        }
+    };
+
     private PlayerService playerService;
     private boolean isServiceBound = false;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -190,6 +261,9 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         }
         extractor = new InnerTubeExtractor(this);
         executor = Executors.newFixedThreadPool(2);
+        if (!isTvDevice) {
+            shortsResolveExecutor = Executors.newFixedThreadPool(2);
+        }
         snapHelper = new PagerSnapHelper();
 
         bindViews();
@@ -235,11 +309,25 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
                 bindService(svc, miniConnection, 0);
             } catch (Exception ignored) {
             }
+            if (currentTab == TAB_SHORTS && adapter != null && adapter.getItemCount() > 0 && currentShortPos >= 0) {
+                PlayerService activeSvc = PlayerService.getActiveInstance();
+                boolean svcPlaying = activeSvc != null && activeSvc.getPlayer() != null && activeSvc.getPlayer().getPlayWhenReady();
+                if (!svcPlaying) {
+                    rvVideos.post(() -> {
+                        if (isAlive() && currentTab == TAB_SHORTS) {
+                            resumeOrPlayShortAt(currentShortPos);
+                        }
+                    });
+                }
+            }
         }
     }
 
     @Override
     protected void onPause() {
+        if (!isTvDevice) {
+            pauseInlineShorts();
+        }
         uiHandler.removeCallbacks(progressTicker);
         if (isServiceBound) {
             if (playerService != null) {
@@ -279,7 +367,31 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         navLive = findViewById(R.id.nav_live);
 
         adapter = new VideoAdapter(isTvDevice ? VideoAdapter.MODE_TV : VideoAdapter.MODE_MOBILE,
-                (item, position) -> { lastClickedChannelId = item.channelId; resolveAndPlay(item.videoId, item.isShort, item.title, item.author, item.channelAvatarUrl, item.channelId); });
+                (item, position) -> {
+                    if (!isTvDevice && currentTab == TAB_SHORTS) {
+                        handleShortCardTap(position);
+                        return;
+                    }
+                    lastClickedChannelId = item.channelId;
+                    resolveAndPlay(item.videoId, item.isShort, item.title, item.author, item.channelAvatarUrl, item.channelId);
+                });
+        if (!isTvDevice) {
+            adapter.setOnShortActionListener((item, position) -> {
+                pauseInlineShorts();
+                lastClickedChannelId = item.channelId;
+                resolveAndPlay(item.videoId, true, item.title, item.author, item.channelAvatarUrl, item.channelId);
+            });
+            rvVideos.addOnScrollListener(shortsScrollListener);
+            rvVideos.addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
+                @Override
+                public void onChildViewAttachedToWindow(View view) {}
+
+                @Override
+                public void onChildViewDetachedFromWindow(View view) {
+                    detachShortsPlayerFromIfParent(view);
+                }
+            });
+        }
         rvVideos.setAdapter(adapter);
         rvVideos.setHasFixedSize(false);
         if (isTvDevice) {
@@ -397,18 +509,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
             i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             startActivity(i);
         });
-        miniBtnPlay.setOnClickListener(v -> {
-            if (isServiceBound && playerService != null) {
-                playerService.togglePlayPause();
-                updateMiniPlayButton();
-            }
-        });
-        miniBtnClose.setOnClickListener(v -> {
-            if (isServiceBound && playerService != null) {
-                playerService.stopPlayback();
-            }
-            hideMiniPlayer();
-        });
+        // Listener miniBtnPlay & miniBtnClose dipasang di applyYoutubeMobileIcons()
 
         buildCategoryChips();
     }
@@ -531,6 +632,10 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
 
     private void syncMiniPlayerFromService() {
         if (isTvDevice || miniPlayer == null || !isAlive()) return;
+        if (currentTab == TAB_SHORTS) {
+            if (miniPlayer.getVisibility() != View.GONE) miniPlayer.setVisibility(View.GONE);
+            return;
+        }
         com.scanpro.smartyt.player.PlayerService svc =
                 com.scanpro.smartyt.player.PlayerService.getActiveInstance();
         if (svc == null || !svc.hasActivePlayback()) {
@@ -591,7 +696,22 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
     }
 
     private void updateNavVisuals(int tab) {
-        if (!isTvDevice) syncMiniPlayerFromService();
+        if (!isTvDevice) {
+            if (headerDefault != null) {
+                boolean showSearch = searchBarContainer != null && searchBarContainer.getVisibility() == View.VISIBLE;
+                if (tab == TAB_SHORTS) {
+                    if (showSearch) closeSearchBar();
+                    headerDefault.setVisibility(View.GONE);
+                } else if (!showSearch) {
+                    headerDefault.setVisibility(View.VISIBLE);
+                }
+            }
+            if (tab == TAB_SHORTS) {
+                hideMiniPlayer();
+            } else {
+                syncMiniPlayerFromService();
+            }
+        }
         navHome.setSelected(tab == TAB_HOME);
         navShorts.setSelected(tab == TAB_SHORTS);
         navLive.setSelected(tab == TAB_LIVE);
@@ -637,10 +757,13 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
             rvVideos.setLayoutManager(new GridLayoutManager(this, cols));
             adapter.setMode(VideoAdapter.MODE_TV);
         } else if (tab == TAB_SHORTS) {
+            rvVideos.setPadding(0, 0, 0, 0);
             rvVideos.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.VERTICAL, false));
             adapter.setMode(VideoAdapter.MODE_SHORT);
             snapHelper.attachToRecyclerView(rvVideos);
         } else {
+            rvVideos.setPadding(0, 0, 0, dp(10));
+            stopAndReleaseInlineShorts();
             snapHelper.attachToRecyclerView(null);
             Configuration cfg = getResources().getConfiguration();
             boolean wideTablet = cfg.screenWidthDp >= 900;
@@ -661,6 +784,11 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         currentTab = tab;
         updateNavVisuals(tab);
         configureRecyclerForTab(tab);
+
+        if (!isTvDevice && tab == TAB_SHORTS) {
+            resetInlineShortsState();
+            pauseActiveServiceAudio();
+        }
 
         progressFeed.setVisibility(View.VISIBLE);
         emptyContainer.setVisibility(View.GONE);
@@ -691,27 +819,34 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
             try {
                 final List<VideoItem> result;
                 if (tab == TAB_SHORTS) {
-                    result = extractor.fetchShortsFeed();
+                    List<VideoItem> rawShorts = extractor.fetchShortsFeed();
+                    result = isTvDevice ? rawShorts : FeedCache.filterShortsOnly(rawShorts);
                 } else if (tab == TAB_LIVE) {
                     result = extractor.fetchLiveFeed();
                 } else if (tab == TAB_SEARCH) {
                     result = extractor.search(querySnapshot, false, false);
                 } else {
-                    List<VideoItem> baseHome = extractor.fetchHomeFeed();
+                    List<VideoItem> baseHome = isTvDevice
+                            ? extractor.fetchHomeFeed()
+                            : extractor.fetchHomeFeedVideosOnly();
                     if (chipSnapshot == 0 && HistoryHelper.hasHistory(MainActivity.this)) {
                         List<VideoItem> combined = new java.util.ArrayList<>();
-                        List<String> seeds = HistoryHelper.getRecommendationSeedQueries(MainActivity.this, 2);
+                        List<String> seeds = isTvDevice
+                                ? HistoryHelper.getRecommendationSeedQueries(MainActivity.this, 2)
+                                : HistoryHelper.getRecommendationSeedQueries(MainActivity.this, 2, true);
                         for (String sq : seeds) {
                             try {
-                                List<VideoItem> seedItems = extractor.search(sq, false, false);
+                                List<VideoItem> seedItems = isTvDevice
+                                        ? extractor.search(sq, false, false)
+                                        : extractor.search(sq, false, false, true);
                                 if (seedItems != null) combined.addAll(seedItems);
                             } catch (Exception ignored) {
                             }
                         }
                         if (baseHome != null) combined.addAll(baseHome);
-                        result = combined;
+                        result = isTvDevice ? combined : FeedCache.filterVideosOnly(combined);
                     } else {
-                        result = baseHome;
+                        result = isTvDevice ? baseHome : FeedCache.filterVideosOnly(baseHome);
                     }
                 }
 
@@ -725,7 +860,14 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
                         List<VideoItem> rankedResult = (tab == TAB_HOME && chipSnapshot == 0)
                                 ? HistoryHelper.rankHomeRecommendations(MainActivity.this, result)
                                 : HistoryHelper.dedupeAndRank(MainActivity.this, result, false);
-                        FeedCache.setItems(rankedResult);
+                        if (isTvDevice) {
+                            FeedCache.setItems(rankedResult);
+                        } else if (tab == TAB_HOME) {
+                            rankedResult = FeedCache.filterVideosOnly(rankedResult);
+                            FeedCache.setItems(rankedResult);
+                        } else if (tab != TAB_SHORTS) {
+                            FeedCache.setItems(FeedCache.filterVideosOnly(rankedResult));
+                        }
                         if (isTvDevice && tab == TAB_SEARCH && tvSearchSections != null) {
                             renderTvSearchSections(rankedResult);
                         } else {
@@ -733,6 +875,13 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
                             rvVideos.setVisibility(View.VISIBLE);
                             adapter.setItems(rankedResult);
                             rvVideos.scrollToPosition(0);
+                            if (!isTvDevice && tab == TAB_SHORTS && !rankedResult.isEmpty()) {
+                                rvVideos.post(() -> {
+                                    if (isAlive() && currentTab == TAB_SHORTS) {
+                                        playShortAtPosition(0);
+                                    }
+                                });
+                            }
                         }
                     }
                 });
@@ -746,7 +895,6 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
             }
         });
     }
-
     private void showEmpty(String message) {
         tvStatus.setText(message);
         emptyContainer.setVisibility(View.VISIBLE);
@@ -834,6 +982,10 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
 
     private void refreshMiniPlayer() {
         if (isTvDevice || miniPlayer == null) return;
+        if (currentTab == TAB_SHORTS) {
+            hideMiniPlayer();
+            return;
+        }
         if (!isServiceBound || playerService == null) {
             hideMiniPlayer();
             return;
@@ -859,7 +1011,7 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         updateMiniPlayButton();
         updateMiniPlayerProgress();
         uiHandler.removeCallbacks(progressTicker);
-        uiHandler.postDelayed(progressTicker, 1000);
+        // Progress mini-player disinkronkan oleh miniWatchRunnable (500 ms)
     }
 
     private void updateMiniPlayButton() {
@@ -1295,8 +1447,458 @@ public class MainActivity extends AppCompatActivity implements PlayerService.Pla
         runOnUiThread(this::hideMiniPlayer);
     }
 
+    private void pauseActiveServiceAudio() {
+        PlayerService svc = PlayerService.getActiveInstance();
+        if (svc != null && svc.getPlayer() != null && svc.getPlayer().getPlayWhenReady()) {
+            svc.getPlayer().setPlayWhenReady(false);
+        }
+        hideMiniPlayer();
+    }
+
+    private View findShortViewAt(int pos) {
+        if (rvVideos == null || pos < 0) return null;
+        RecyclerView.ViewHolder vh = rvVideos.findViewHolderForAdapterPosition(pos);
+        return vh != null ? vh.itemView : null;
+    }
+
+    private void detachShortsPlayerFromIfParent(View card) {
+        if (card == null) return;
+        ImageView thumb = card.findViewById(R.id.iv_thumb);
+        if (thumb != null) thumb.setVisibility(View.VISIBLE);
+        ProgressBar pb = card.findViewById(R.id.short_progress);
+        if (pb != null) pb.setVisibility(View.GONE);
+        ProgressBar seek = card.findViewById(R.id.short_seek_progress);
+        if (seek != null) seek.setVisibility(View.GONE);
+        ImageView icon = card.findViewById(R.id.short_pause_icon);
+        if (icon != null) icon.setVisibility(View.GONE);
+        if (shortsPlayerView != null) {
+            View slot = card.findViewById(R.id.short_player_slot);
+            if (slot != null && shortsPlayerView.getParent() == slot) {
+                ((android.view.ViewGroup) slot).removeView(shortsPlayerView);
+            }
+        }
+    }
+
+    private void ensureShortsPlayer() {
+        if (shortsPlayer == null) {
+            shortsPlayer = new SimpleExoPlayer.Builder(this).build();
+            shortsPlayer.setRepeatMode(com.google.android.exoplayer2.Player.REPEAT_MODE_ONE);
+            com.google.android.exoplayer2.audio.AudioAttributes attrs =
+                    new com.google.android.exoplayer2.audio.AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.CONTENT_TYPE_MOVIE)
+                            .build();
+            shortsPlayer.setAudioAttributes(attrs, true);
+            shortsPlayer.addListener(new com.google.android.exoplayer2.Player.EventListener() {
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (isTvDevice || currentTab != TAB_SHORTS) return;
+                    View card = findShortViewAt(currentShortPos);
+                    if (card != null) {
+                        ProgressBar pb = card.findViewById(R.id.short_progress);
+                        if (pb != null) {
+                            pb.setVisibility(state == com.google.android.exoplayer2.Player.STATE_BUFFERING
+                                    ? View.VISIBLE : View.GONE);
+                        }
+                    }
+                }
+
+                @Override
+                public void onPlayerError(com.google.android.exoplayer2.ExoPlaybackException error) {
+                    if (isTvDevice || currentTab != TAB_SHORTS) return;
+                    if (!currentShortTriedFallback && !currentShortFallbackMuxed.isEmpty() && shortsPlayer != null) {
+                        currentShortTriedFallback = true;
+                        com.google.android.exoplayer2.source.MediaSource fb =
+                                buildShortMediaSource(createShortDataSourceFactory(), currentShortFallbackMuxed);
+                        shortsPlayer.setMediaSource(fb);
+                        shortsPlayer.prepare();
+                        shortsPlayer.setPlayWhenReady(true);
+                        return;
+                    }
+                    View card = findShortViewAt(currentShortPos);
+                    if (card != null) {
+                        ProgressBar pb = card.findViewById(R.id.short_progress);
+                        if (pb != null) pb.setVisibility(View.GONE);
+                        ImageView thumb = card.findViewById(R.id.iv_thumb);
+                        if (thumb != null) thumb.setVisibility(View.VISIBLE);
+                    }
+                    Toast.makeText(MainActivity.this, "Short gagal diputar, geser ke video lain", Toast.LENGTH_SHORT).show();
+                }
+            });
+            shortsPlayer.addVideoListener(new com.google.android.exoplayer2.video.VideoListener() {
+                @Override
+                public void onVideoSizeChanged(int width, int height, int unappliedRotationDegrees, float pixelWidthHeightRatio) {
+                    if (shortsPlayerView != null && width > 0 && height > 0) {
+                        shortsPlayerView.setResizeMode(height >= width
+                                ? com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                : com.google.android.exoplayer2.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+                    }
+                }
+
+                @Override
+                public void onRenderedFirstFrame() {
+                    if (isTvDevice || currentTab != TAB_SHORTS) return;
+                    View card = findShortViewAt(currentShortPos);
+                    if (card != null) {
+                        ImageView thumb = card.findViewById(R.id.iv_thumb);
+                        if (thumb != null) thumb.setVisibility(View.GONE);
+                        ProgressBar pb = card.findViewById(R.id.short_progress);
+                        if (pb != null) pb.setVisibility(View.GONE);
+                    }
+                    VideoItem it = adapter != null ? adapter.getItem(currentShortPos) : null;
+                    if (it != null && !it.videoId.isEmpty() && !it.videoId.equals(lastRecordedShortId)) {
+                        lastRecordedShortId = it.videoId;
+                        HistoryHelper.recordPlay(MainActivity.this, it.videoId, it.title, it.author,
+                                it.channelAvatarUrl, it.channelId, it.thumbnailUrl, false, true);
+                    }
+                }
+            });
+        }
+        if (shortsPlayerView == null) {
+            shortsPlayerView = (com.google.android.exoplayer2.ui.PlayerView)
+                    getLayoutInflater().inflate(R.layout.view_short_player, null);
+            shortsPlayerView.setPlayer(shortsPlayer);
+        }
+    }
+
+    private void attachShortsViewToCard(View card) {
+        if (card == null || shortsPlayerView == null) return;
+        android.widget.FrameLayout slot = card.findViewById(R.id.short_player_slot);
+        if (slot == null) return;
+        android.view.ViewParent parent = shortsPlayerView.getParent();
+        if (parent instanceof android.view.ViewGroup && parent != slot) {
+            ((android.view.ViewGroup) parent).removeView(shortsPlayerView);
+        }
+        if (shortsPlayerView.getParent() != slot) {
+            slot.removeAllViews();
+            slot.addView(shortsPlayerView, new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    private void checkAndPlaySnappedShort() {
+        if (isTvDevice || currentTab != TAB_SHORTS || rvVideos == null || snapHelper == null) return;
+        RecyclerView.LayoutManager lm = rvVideos.getLayoutManager();
+        if (lm == null) return;
+        View snapView = snapHelper.findSnapView(lm);
+        if (snapView == null) return;
+        int pos = rvVideos.getChildAdapterPosition(snapView);
+        if (pos != RecyclerView.NO_POSITION && pos != currentShortPos) {
+            playShortAtPosition(pos);
+        }
+    }
+
+    private void resumeOrPlayShortAt(int pos) {
+        if (isTvDevice || currentTab != TAB_SHORTS) return;
+        if (shortsPlayer != null && activeShortPlayingPos == pos) {
+            View card = findShortViewAt(pos);
+            if (card != null) {
+                attachShortsViewToCard(card);
+                ImageView icon = card.findViewById(R.id.short_pause_icon);
+                if (icon != null) icon.setVisibility(View.GONE);
+            }
+            shortsPlayer.setPlayWhenReady(true);
+            shortsHandler.removeCallbacks(shortsProgressRunnable);
+            shortsHandler.post(shortsProgressRunnable);
+        } else {
+            playShortAtPosition(pos);
+        }
+    }
+
+    private void handleShortCardTap(int position) {
+        if (position != currentShortPos || shortsPlayer == null || activeShortPlayingPos != position) {
+            playShortAtPosition(position);
+            return;
+        }
+        boolean nextPlay = !shortsPlayer.getPlayWhenReady();
+        shortsPlayer.setPlayWhenReady(nextPlay);
+        View card = findShortViewAt(position);
+        if (card != null) {
+            ImageView icon = card.findViewById(R.id.short_pause_icon);
+            if (icon != null) {
+                icon.setImageDrawable(new UiIconDrawable(
+                        nextPlay ? UiIconDrawable.PAUSE : UiIconDrawable.PLAY, 0xFFFFFFFF));
+                icon.setVisibility(View.VISIBLE);
+                shortsHandler.removeCallbacks(shortsPauseFadeRunnable);
+                if (nextPlay) {
+                    shortsHandler.postDelayed(shortsPauseFadeRunnable, 450L);
+                }
+            }
+        }
+    }
+
+    private void playShortAtPosition(final int pos) {
+        if (isTvDevice || currentTab != TAB_SHORTS || adapter == null) return;
+        final VideoItem item = adapter.getItem(pos);
+        if (item == null || item.videoId.isEmpty()) return;
+
+        final int token = ++shortPlayToken;
+        currentShortPos = pos;
+        activeShortPlayingPos = -1;
+        currentShortTriedFallback = false;
+        currentShortFallbackMuxed = "";
+        shortsHandler.removeCallbacks(shortsProgressRunnable);
+        shortsHandler.removeCallbacks(shortsPauseFadeRunnable);
+
+        pauseActiveServiceAudio();
+        ensureShortsPlayer();
+        if (shortsPlayer != null) {
+            shortsPlayer.stop(false);
+        }
+
+        for (int i = 0; i < rvVideos.getChildCount(); i++) {
+            View child = rvVideos.getChildAt(i);
+            int cPos = rvVideos.getChildAdapterPosition(child);
+            if (cPos != pos) {
+                detachShortsPlayerFromIfParent(child);
+            }
+        }
+        View card = findShortViewAt(pos);
+        if (card != null) {
+            attachShortsViewToCard(card);
+            ImageView thumb = card.findViewById(R.id.iv_thumb);
+            if (thumb != null) thumb.setVisibility(View.VISIBLE);
+            ProgressBar pb = card.findViewById(R.id.short_progress);
+            if (pb != null) pb.setVisibility(View.VISIBLE);
+            ImageView icon = card.findViewById(R.id.short_pause_icon);
+            if (icon != null) icon.setVisibility(View.GONE);
+            ProgressBar seek = card.findViewById(R.id.short_seek_progress);
+            if (seek != null) {
+                seek.setProgress(0);
+                seek.setVisibility(View.GONE);
+            }
+        } else {
+            rvVideos.postDelayed(() -> {
+                if (isAlive() && currentTab == TAB_SHORTS && token == shortPlayToken) {
+                    View delayedCard = findShortViewAt(pos);
+                    if (delayedCard != null) attachShortsViewToCard(delayedCard);
+                }
+            }, 80L);
+        }
+
+        ResolvedStream cached = getCachedShortStream(item.videoId);
+        if (cached != null && !cached.videoUrl.isEmpty()) {
+            startShortStream(pos, item, cached, token);
+            prefetchShortAt(pos + 1);
+            return;
+        }
+
+        if (shortsResolveExecutor == null) return;
+        shortsResolveExecutor.execute(() -> {
+            try {
+                int prefQ = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(MainActivity.this);
+                int maxH = prefQ == -1 ? 360 : (prefQ <= 0 ? 720 : Math.min(prefQ, 1080));
+                final ResolvedStream stream = extractor.resolveStream(item.videoId, true, maxH);
+                if (stream != null && !stream.videoUrl.isEmpty()) {
+                    putCachedShortStream(item.videoId, stream);
+                }
+                runOnUiThread(() -> {
+                    if (!isAlive() || isTvDevice || currentTab != TAB_SHORTS || token != shortPlayToken) return;
+                    if (stream == null || stream.videoUrl.isEmpty()) {
+                        View c = findShortViewAt(pos);
+                        if (c != null) {
+                            ProgressBar pb = c.findViewById(R.id.short_progress);
+                            if (pb != null) pb.setVisibility(View.GONE);
+                        }
+                        Toast.makeText(MainActivity.this, "Short tidak tersedia", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    startShortStream(pos, item, stream, token);
+                    prefetchShortAt(pos + 1);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!isAlive() || isTvDevice || currentTab != TAB_SHORTS || token != shortPlayToken) return;
+                    View c = findShortViewAt(pos);
+                    if (c != null) {
+                        ProgressBar pb = c.findViewById(R.id.short_progress);
+                        if (pb != null) pb.setVisibility(View.GONE);
+                    }
+                    Toast.makeText(MainActivity.this, "Gagal memuat Short", Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void startShortStream(int pos, VideoItem item, ResolvedStream stream, int token) {
+        if (shortsPlayer == null || token != shortPlayToken || currentTab != TAB_SHORTS) return;
+        View card = findShortViewAt(pos);
+        if (card != null) {
+            attachShortsViewToCard(card);
+            TextView tvT = card.findViewById(R.id.tv_title);
+            if (tvT != null && stream.title != null && !stream.title.isEmpty()) {
+                tvT.setText(stream.title);
+            }
+            TextView tvM = card.findViewById(R.id.tv_meta);
+            if (tvM != null && stream.author != null && !stream.author.isEmpty()) {
+                String views = item.viewCountText != null ? item.viewCountText.trim() : "";
+                tvM.setText(views.isEmpty() ? stream.author : (stream.author + " \u2022 " + views));
+            }
+            TextView tvAv = card.findViewById(R.id.tv_avatar);
+            if (tvAv != null && stream.author != null && !stream.author.isEmpty()) {
+                tvAv.setText(stream.author.substring(0, 1).toUpperCase(java.util.Locale.US));
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                bg.setColor(VideoAdapter.pickAvatarColor(stream.author));
+                tvAv.setBackground(bg);
+            }
+        }
+        if (adapter != null) {
+            adapter.updateItemMetaSilent(pos, stream.title, stream.author);
+        }
+
+        currentShortFallbackMuxed = stream.fallbackMuxedUrl != null ? stream.fallbackMuxedUrl : "";
+        currentShortTriedFallback = false;
+        activeShortPlayingPos = pos;
+
+        com.google.android.exoplayer2.upstream.DataSource.Factory dsf = createShortDataSourceFactory();
+        com.google.android.exoplayer2.source.MediaSource vSrc = buildShortMediaSource(dsf, stream.videoUrl);
+        if (stream.audioUrl != null && !stream.audioUrl.isEmpty()) {
+            com.google.android.exoplayer2.source.MediaSource aSrc = buildShortMediaSource(dsf, stream.audioUrl);
+            shortsPlayer.setMediaSource(new com.google.android.exoplayer2.source.MergingMediaSource(vSrc, aSrc));
+        } else {
+            shortsPlayer.setMediaSource(vSrc);
+        }
+        shortsPlayer.setRepeatMode(com.google.android.exoplayer2.Player.REPEAT_MODE_ONE);
+        shortsPlayer.prepare();
+        shortsPlayer.setPlayWhenReady(true);
+        shortsHandler.removeCallbacks(shortsProgressRunnable);
+        shortsHandler.post(shortsProgressRunnable);
+    }
+
+    private void prefetchShortAt(final int nextPos) {
+        if (isTvDevice || adapter == null || shortsResolveExecutor == null) return;
+        final VideoItem next = adapter.getItem(nextPos);
+        if (next == null || next.videoId.isEmpty()) return;
+        if (getCachedShortStream(next.videoId) != null) return;
+        synchronized (shortStreamCache) {
+            if (!shortPrefetchingIds.add(next.videoId)) return;
+        }
+        shortsResolveExecutor.execute(() -> {
+            try {
+                int prefQ = com.scanpro.smartyt.core.AppPrefs.getDefaultQuality(MainActivity.this);
+                int maxH = prefQ == -1 ? 360 : (prefQ <= 0 ? 720 : Math.min(prefQ, 1080));
+                ResolvedStream st = extractor.resolveStream(next.videoId, true, maxH);
+                if (st != null && !st.videoUrl.isEmpty()) {
+                    putCachedShortStream(next.videoId, st);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                synchronized (shortStreamCache) {
+                    shortPrefetchingIds.remove(next.videoId);
+                }
+            }
+        });
+    }
+
+    private ResolvedStream getCachedShortStream(String videoId) {
+        synchronized (shortStreamCache) {
+            CachedShortStream c = shortStreamCache.get(videoId);
+            if (c == null) return null;
+            if (System.currentTimeMillis() - c.cachedAtMs > SHORT_CACHE_TTL_MS) {
+                shortStreamCache.remove(videoId);
+                return null;
+            }
+            return c.stream;
+        }
+    }
+
+    private void putCachedShortStream(String videoId, ResolvedStream stream) {
+        synchronized (shortStreamCache) {
+            shortStreamCache.put(videoId, new CachedShortStream(stream, System.currentTimeMillis()));
+        }
+    }
+
+    private com.google.android.exoplayer2.upstream.DataSource.Factory createShortDataSourceFactory() {
+        com.google.android.exoplayer2.upstream.DefaultHttpDataSourceFactory httpFactory =
+                new com.google.android.exoplayer2.upstream.DefaultHttpDataSourceFactory(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                        15000, 15000, true);
+        return new com.scanpro.smartyt.player.ChunkedYoutubeDataSource.Factory(httpFactory);
+    }
+
+    private com.google.android.exoplayer2.source.MediaSource buildShortMediaSource(
+            com.google.android.exoplayer2.upstream.DataSource.Factory factory, String url) {
+        android.net.Uri uri = android.net.Uri.parse(url);
+        String lower = url.toLowerCase(java.util.Locale.US);
+        if (lower.contains(".m3u8") || lower.contains("hls_variant") || lower.contains("hls_playlist") || lower.contains("/manifest/hls")) {
+            com.google.android.exoplayer2.MediaItem item = new com.google.android.exoplayer2.MediaItem.Builder()
+                    .setUri(uri)
+                    .setMimeType(com.google.android.exoplayer2.util.MimeTypes.APPLICATION_M3U8)
+                    .build();
+            return new com.google.android.exoplayer2.source.hls.HlsMediaSource.Factory(factory).createMediaSource(item);
+        } else if (lower.contains(".mpd") || lower.contains("/manifest/dash")) {
+            com.google.android.exoplayer2.MediaItem item = new com.google.android.exoplayer2.MediaItem.Builder()
+                    .setUri(uri)
+                    .setMimeType(com.google.android.exoplayer2.util.MimeTypes.APPLICATION_MPD)
+                    .build();
+            return new com.google.android.exoplayer2.source.dash.DashMediaSource.Factory(factory).createMediaSource(item);
+        }
+        return new com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(factory)
+                .createMediaSource(com.google.android.exoplayer2.MediaItem.fromUri(uri));
+    }
+
+    private void pauseInlineShorts() {
+        shortPlayToken++;
+        shortsHandler.removeCallbacks(shortsProgressRunnable);
+        shortsHandler.removeCallbacks(shortsPauseFadeRunnable);
+        if (shortsPlayer != null) {
+            shortsPlayer.setPlayWhenReady(false);
+        }
+    }
+
+    private void resetInlineShortsState() {
+        shortPlayToken++;
+        currentShortPos = -1;
+        activeShortPlayingPos = -1;
+        lastRecordedShortId = "";
+        currentShortFallbackMuxed = "";
+        currentShortTriedFallback = false;
+        shortsHandler.removeCallbacks(shortsProgressRunnable);
+        shortsHandler.removeCallbacks(shortsPauseFadeRunnable);
+        if (shortsPlayer != null) {
+            shortsPlayer.stop(true);
+        }
+        if (shortsPlayerView != null) {
+            android.view.ViewParent p = shortsPlayerView.getParent();
+            if (p instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) p).removeView(shortsPlayerView);
+            }
+        }
+    }
+
+    private void stopAndReleaseInlineShorts() {
+        shortPlayToken++;
+        currentShortPos = -1;
+        activeShortPlayingPos = -1;
+        lastRecordedShortId = "";
+        currentShortFallbackMuxed = "";
+        currentShortTriedFallback = false;
+        shortsHandler.removeCallbacks(shortsProgressRunnable);
+        shortsHandler.removeCallbacks(shortsPauseFadeRunnable);
+        if (shortsPlayerView != null) {
+            android.view.ViewParent p = shortsPlayerView.getParent();
+            if (p instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) p).removeView(shortsPlayerView);
+            }
+            shortsPlayerView.setPlayer(null);
+            shortsPlayerView = null;
+        }
+        if (shortsPlayer != null) {
+            shortsPlayer.release();
+            shortsPlayer = null;
+        }
+    }
+
     @Override
     protected void onDestroy() {
+        shortsHandler.removeCallbacksAndMessages(null);
+        stopAndReleaseInlineShorts();
+        if (shortsResolveExecutor != null) {
+            shortsResolveExecutor.shutdownNow();
+            shortsResolveExecutor = null;
+        }
         uiHandler.removeCallbacks(progressTicker);
         if (executor != null) {
             executor.shutdownNow();

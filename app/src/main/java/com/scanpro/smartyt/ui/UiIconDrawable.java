@@ -26,6 +26,16 @@ public class UiIconDrawable extends Drawable {
     public static final int FULLSCREEN_EXIT = 11;
     public static final int AUDIO = 12;
     public static final int BRAND_PLAY = 13;
+    public static final int GEAR = 14;
+    public static final int CHEVRON_DOWN = 15;
+    public static final int SPEED = 16;
+    public static final int REPEAT = 17;
+    public static final int CHANNEL = 18;
+    public static final int PIP = 19;
+    public static final int PREV = 20;
+    public static final int NEXT = 21;
+    public static final int REWIND_10 = 22;
+    public static final int FORWARD_10 = 23;
 
     private final int type;
     private final Paint paint;
@@ -190,6 +200,136 @@ public class UiIconDrawable extends Drawable {
                 canvas.drawRoundRect(rect, 1.5f, 1.5f, paint);
                 rect.set(16f, 12f, 19.5f, 19f);
                 canvas.drawRoundRect(rect, 1.5f, 1.5f, paint);
+                break;
+            }
+            case GEAR: {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.8f);
+                canvas.drawCircle(12f, 12f, 2.8f, paint);
+                canvas.drawCircle(12f, 12f, 6.2f, paint);
+                paint.setStrokeWidth(2.4f);
+                for (int i = 0; i < 8; i++) {
+                    double a = Math.toRadians(i * 45.0);
+                    float x1 = 12f + (float) (Math.cos(a) * 6.9f);
+                    float y1 = 12f + (float) (Math.sin(a) * 6.9f);
+                    float x2 = 12f + (float) (Math.cos(a) * 9.0f);
+                    float y2 = 12f + (float) (Math.sin(a) * 9.0f);
+                    canvas.drawLine(x1, y1, x2, y2, paint);
+                }
+                break;
+            }
+            case CHEVRON_DOWN: {
+                paint.setStyle(Paint.Style.STROKE);
+                path.reset();
+                path.moveTo(6f, 9f);
+                path.lineTo(12f, 15f);
+                path.lineTo(18f, 9f);
+                canvas.drawPath(path, paint);
+                break;
+            }
+            case SPEED: {
+                paint.setStyle(Paint.Style.STROKE);
+                rect.set(4.5f, 5.5f, 19.5f, 20.5f);
+                canvas.drawArc(rect, 155f, 230f, false, paint);
+                canvas.drawLine(12f, 13.2f, 16.2f, 8.8f, paint);
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(12f, 13.2f, 1.8f, paint);
+                break;
+            }
+            case REPEAT: {
+                paint.setStyle(Paint.Style.STROKE);
+                path.reset();
+                path.moveTo(17f, 6f);
+                path.lineTo(7f, 6f);
+                path.quadTo(4.5f, 6f, 4.5f, 8.5f);
+                path.lineTo(4.5f, 11.5f);
+                path.moveTo(14.5f, 3.8f);
+                path.lineTo(17.5f, 6f);
+                path.lineTo(14.5f, 8.2f);
+                path.moveTo(7f, 18f);
+                path.lineTo(17f, 18f);
+                path.quadTo(19.5f, 18f, 19.5f, 15.5f);
+                path.lineTo(19.5f, 12.5f);
+                path.moveTo(9.5f, 15.8f);
+                path.lineTo(6.5f, 18f);
+                path.lineTo(9.5f, 20.2f);
+                canvas.drawPath(path, paint);
+                break;
+            }
+            case CHANNEL: {
+                paint.setStyle(Paint.Style.STROKE);
+                canvas.drawCircle(12f, 8.5f, 3.4f, paint);
+                rect.set(5.5f, 14f, 18.5f, 24f);
+                canvas.drawArc(rect, 190f, 160f, false, paint);
+                break;
+            }
+            case PIP: {
+                paint.setStyle(Paint.Style.STROKE);
+                rect.set(3.5f, 5.5f, 20.5f, 18.5f);
+                canvas.drawRoundRect(rect, 2f, 2f, paint);
+                paint.setStyle(Paint.Style.FILL);
+                rect.set(11.5f, 11.5f, 18.5f, 16.5f);
+                canvas.drawRoundRect(rect, 1f, 1f, paint);
+                break;
+            }
+            case PREV: {
+                paint.setStyle(Paint.Style.FILL);
+                rect.set(5.5f, 6f, 8f, 18f);
+                canvas.drawRoundRect(rect, 0.8f, 0.8f, paint);
+                path.reset();
+                path.moveTo(18f, 6f);
+                path.lineTo(9.2f, 12f);
+                path.lineTo(18f, 18f);
+                path.close();
+                canvas.drawPath(path, paint);
+                break;
+            }
+            case NEXT: {
+                paint.setStyle(Paint.Style.FILL);
+                path.reset();
+                path.moveTo(6f, 6f);
+                path.lineTo(14.8f, 12f);
+                path.lineTo(6f, 18f);
+                path.close();
+                canvas.drawPath(path, paint);
+                rect.set(16f, 6f, 18.5f, 18f);
+                canvas.drawRoundRect(rect, 0.8f, 0.8f, paint);
+                break;
+            }
+            case REWIND_10: {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.75f);
+                rect.set(4.5f, 5.5f, 19.5f, 20.5f);
+                canvas.drawArc(rect, -86f, 266f, false, paint);
+                canvas.drawLine(10.6f, 5.5f, 12.2f, 5.5f, paint);
+                path.reset();
+                path.moveTo(12.9f, 2.9f);
+                path.lineTo(9.7f, 5.5f);
+                path.lineTo(12.9f, 8.1f);
+                canvas.drawPath(path, paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTextSize(8.2f);
+                paint.setFakeBoldText(true);
+                canvas.drawText("10", 12f, 15.9f, paint);
+                break;
+            }
+            case FORWARD_10: {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.75f);
+                rect.set(4.5f, 5.5f, 19.5f, 20.5f);
+                canvas.drawArc(rect, -94f, -266f, false, paint);
+                canvas.drawLine(11.8f, 5.5f, 13.4f, 5.5f, paint);
+                path.reset();
+                path.moveTo(11.1f, 2.9f);
+                path.lineTo(14.3f, 5.5f);
+                path.lineTo(11.1f, 8.1f);
+                canvas.drawPath(path, paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTextSize(8.2f);
+                paint.setFakeBoldText(true);
+                canvas.drawText("10", 12f, 15.9f, paint);
                 break;
             }
         }
